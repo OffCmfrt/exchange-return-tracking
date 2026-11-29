@@ -5677,6 +5677,31 @@ async function notifyStockRoomReturn(requestDetails, items) {
     });
 }
 
+/**
+ * The payment webhooks approve a request themselves instead of calling
+ * /api/admin/approve, which means they also skip the billing half of that
+ * route — so a return cleared by a paid link never reached Zoho at all.
+ * This repeats that half: an exchange is booked through the replacement
+ * invoice path, anything else is a plain return reversal. Both are
+ * idempotent in the middleware (a reference that already has a note comes
+ * back alreadyProcessed), so a request approved again by hand afterwards
+ * cannot end up with a second credit note.
+ */
+async function notifyZohoOnApproval(requestDetails) {
+    let items = requestDetails.items;
+    if (typeof items === 'string') {
+        try { items = JSON.parse(items); } catch (e) { items = []; }
+    }
+    items = Array.isArray(items) ? items : [];
+    if (requestDetails.type === 'exchange') {
+        const dispatched = Boolean(requestDetails.forwardAwbNumber || requestDetails.forwardShipmentId);
+        return notifyZohoExchange(requestDetails, items, {
+            inventoryEvent: dispatched ? 'replacement_dispatched' : ''
+        });
+    }
+    return notifyZohoReturn(requestDetails, items);
+}
+
 // ── Meta Template Definition: Return/Exchange Approval ──
 const RETURN_EXCHANGE_APPROVAL_TEMPLATE = {
     name: 'return_exchange_approved',
@@ -9311,6 +9336,18 @@ app.post('/api/admin/resolve-exchange', authenticateAdmin, async (req, res) => {
                 discountType: discountType || 'fixed'
             });
 
+            // The parcel came back and the customer holds a credit code, so the
+            // sale has to be reversed in Zoho too. Nothing else on this path
+            // says so: the approval hook only fires for type=return requests,
+            // and a store-credit resolution of an EXCHANGE never reaches it —
+            // these returns were invisible in Books by construction. A Shopify
+            // refund would have reached Zoho through the refunds webhook; a
+            // discount code has no webhook, so it is notified by hand here.
+            let zohoItems = requestDetails.items;
+            if (typeof zohoItems === 'string') { try { zohoItems = JSON.parse(zohoItems); } catch (e) { zohoItems = []; } }
+            notifyZohoReturn(requestDetails, Array.isArray(zohoItems) ? zohoItems : [])
+                .catch(e => console.warn(`[${requestId}] ⚠️ Zoho notify after store credit failed: ${e.message}`));
+
             // Send WhatsApp notification if requested
             let whatsappSent = false;
             let whatsappMessageId = null;
@@ -10908,6 +10945,11 @@ app.post('/api/razorpay-webhook', async (req, res) => {
                                     orderNumber: request.orderNumber,
                                     type: request.type
                                 }).catch(() => {});
+                                // Same reason as the payment-link webhook: this branch
+                                // approves without the admin route, so Zoho has to be
+                                // told here or the sale stays on the invoice.
+                                notifyZohoOnApproval(request)
+                                    .catch(e => console.warn(`[${requestId}] ⚠️ Zoho notify after payment-link approval failed: ${e.message}`));
                                 console.log(`[${requestId}] ✅ Auto-approved via main webhook`);
                             }
                         }
@@ -11371,6 +11413,13 @@ app.post('/api/razorpay-payment-link-webhook', async (req, res) => {
                         adminNotes: (request.adminNotes || '') + '\n' + approvalNotes
                     });
                 }
+
+                // The money for this reversal is already collected (the customer just
+                // paid the link), so the credit note has nowhere to be applied and the
+                // middleware leaves it open as refund liability — but it still has to
+                // exist, or Books keeps showing a sale that was returned.
+                notifyZohoOnApproval(request)
+                    .catch(e => console.warn(`[${requestId}] ⚠️ Zoho notify after payment-link approval failed: ${e.message}`));
 
                 // Send approval WhatsApp to customer
                 sendReturnExchangeApprovalWhatsApp({
