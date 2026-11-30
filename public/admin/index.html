@@ -4624,7 +4624,9 @@
         }
     }
 
-    // ── Resolution Modal (exchange / refund / store_credit) ─────────────────
+    // ── Resolution Modal (exchange / store_credit) ───────────────────────────
+    // There is no refund option on purpose: this portal never pays money out.
+    // The server refuses resolution='refund' with a 400, so the choice is not offered.
     function openResolutionModal() {
         if (!currentRequest) return;
         if (sessionRole === 'operator' && !can('choose_resolution')) {
@@ -4666,15 +4668,9 @@
                         <div class="resolution-check" style="width: 22px; height: 22px; border: 2px solid #d1d5db; border-radius: 50%; flex-shrink: 0; margin-top: 0.5rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s;"></div>
                     </div>
 
-                    <!-- Option 2: Offer Refund -->
-                    <div class="resolution-card" data-resolution="refund" onclick="selectResolution('refund')" style="border: 2px solid #e5e7eb; border-radius: 12px; padding: 1.125rem; cursor: pointer; transition: all 0.2s; display: flex; align-items: flex-start; gap: 1rem;">
-                        <div style="width: 44px; height: 44px; background: #eff6ff; border-radius: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 1.3rem;">💰</div>
-                        <div style="flex: 1;">
-                            <p style="margin: 0; font-weight: 600; font-size: 0.95rem; color: #111827;">Offer Refund Instead</p>
-                            <p style="margin: 0.3rem 0 0 0; font-size: 0.8rem; color: #6b7280; line-height: 1.4;">Issue a Shopify refund of <strong>₹${totalPaid.toFixed(2)}</strong> back to the customer's original payment method.</p>
-                        </div>
-                        <div class="resolution-check" style="width: 22px; height: 22px; border: 2px solid #d1d5db; border-radius: 50%; flex-shrink: 0; margin-top: 0.5rem; display: flex; align-items: center; justify-content: center; transition: all 0.2s;"></div>
-                    </div>
+                    <!-- No "offer refund" choice: a cancelled order is refunded in
+                         Shopify where the payment was taken, and a completed return is
+                         settled with the discount code below. Nothing is paid out here. -->
 
                     <!-- Option 3: Offer Store Credit -->
                     <div class="resolution-card" data-resolution="store_credit" onclick="selectResolution('store_credit')" style="border: 2px solid #e5e7eb; border-radius: 12px; padding: 1.125rem; cursor: pointer; transition: all 0.2s; display: flex; align-items: flex-start; gap: 1rem;">
@@ -4761,7 +4757,8 @@
             btn.style.cursor = 'pointer';
             btn.style.background = '#111827';
             btn.style.color = 'white';
-            const labels = { exchange: 'Confirm: Dispatch Replacement', refund: 'Confirm: Issue Refund', store_credit: 'Confirm: Issue Store Credit' };
+            // no 'refund': the route refuses it, so no button may ever offer it
+            const labels = { exchange: 'Confirm: Dispatch Replacement', store_credit: 'Confirm: Issue Store Credit' };
             btn.textContent = labels[resolution] || 'Confirm Resolution';
         }
     }
@@ -4808,7 +4805,6 @@
                 document.getElementById('resolutionModal')?.remove();
                 const msgs = {
                     exchange: '✅ Replacement dispatched successfully!',
-                    refund: `✅ Refund of ₹${data.refundAmount} issued successfully!\nRefund ID: ${data.refundId}`,
                     store_credit: `✅ Store credit issued!\nCode: ${data.discountCode}\n${data.whatsappSent ? 'WhatsApp sent to customer.' : ''}`
                 };
                 alert(msgs[resolution] || 'Resolution applied successfully');
@@ -4863,7 +4859,7 @@
                 </div>
                 <div style="padding: 1.5rem;">
                     <div style="margin-bottom: 1rem; padding: 0.875rem; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px;">
-                        <p style="margin: 0; font-size: 0.82rem; color: #92400e; line-height: 1.5;"><strong>Note:</strong> This will convert the return request into an exchange. The original request history will be preserved. After conversion, you can choose a resolution (dispatch, refund, or store credit).</p>
+                        <p style="margin: 0; font-size: 0.82rem; color: #92400e; line-height: 1.5;"><strong>Note:</strong> This will convert the return request into an exchange. The original request history will be preserved. After conversion, you can choose a resolution (dispatch or store credit).</p>
                     </div>
 
                     ${items.map((item, idx) => `
@@ -4953,7 +4949,7 @@
             const data = await response.json();
             if (response.ok) {
                 document.getElementById('convertModal')?.remove();
-                alert('✅ Return converted to exchange successfully!\n\nYou can now choose a resolution (dispatch, refund, or store credit).');
+                alert('✅ Return converted to exchange successfully!\n\nYou can now choose a resolution (dispatch or store credit).');
                 // Refresh the detail view to show updated type and resolution options
                 viewDetails(currentRequest.requestId);
                 loadRequests();

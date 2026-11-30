@@ -2285,6 +2285,11 @@ async function createCompensationDiscountCode(code, value, valueType, usageLimit
  * @param {string} note         - Internal note for the refund
  * @returns {Promise<{success, refundId?, refundAmount?, error?}>}
  */
+// POLICY (Nov 2026): this is intentionally uncalled. No resolution path may pay
+// money out through the Shopify API - a cancelled order is refunded in Shopify by
+// whoever cancelled it, and a completed return is settled with a discount code, so
+// the Zoho invoice stays paid and the credit note is only the book record. The
+// route that used to call this now refuses instead (see /admin/resolve-exchange).
 async function createShopifyRefund(orderNumber, refundAmount, reason, note) {
     try {
         // Step 1: Find the Shopify order
@@ -9126,14 +9131,15 @@ app.post('/api/admin/approve-return-with-discount', authenticateAdmin, async (re
     }
 });
 
-// ==================== RESOLVE EXCHANGE (exchange / refund / store_credit) ====================
+// ==================== RESOLVE EXCHANGE (exchange / store_credit) ====================
 // Replaces the "approve exchange" path for requests in delivered/inspected status.
-// Admin chooses one of three resolutions: dispatch replacement, issue refund, or issue store credit.
+// Admin chooses one of two resolutions: dispatch the replacement, or issue a store
+// credit discount code. A refund is refused - see the guard inside the handler.
 app.post('/api/admin/resolve-exchange', authenticateAdmin, async (req, res) => {
     try {
         const {
             requestId,
-            resolution,         // 'exchange' | 'refund' | 'store_credit'
+            resolution,         // 'exchange' | 'store_credit' ('refund' is refused below)
             notes,
             carrierOverride,
             discountValue,
@@ -9144,8 +9150,22 @@ app.post('/api/admin/resolve-exchange', authenticateAdmin, async (req, res) => {
             whatsappPhone
         } = req.body;
 
-        if (!['exchange', 'refund', 'store_credit'].includes(resolution)) {
-            return res.status(400).json({ error: 'Invalid resolution. Must be exchange, refund, or store_credit.' });
+        // Refunds are never paid out from this portal. The old 'refund' resolution
+        // called createShopifyRefund() and moved money through the Shopify API on top
+        // of what was already refunded at cancellation - that double-refund path is
+        // retired. A settled return gets a discount code; if cash genuinely has to
+        // move back it is done in Shopify, where the payment was taken. Refusing with
+        // a reason beats accepting the request and quietly doing nothing.
+        if (resolution === 'refund') {
+            console.warn(`[${requestId}] resolution 'refund' refused: this portal does not issue refunds`);
+            return res.status(400).json({
+                error: 'Refunds are not issued from this portal. Use Store Credit to settle a return; if money must go back it is refunded in Shopify, where the payment was taken.',
+                requestId
+            });
+        }
+
+        if (!['exchange', 'store_credit'].includes(resolution)) {
+            return res.status(400).json({ error: 'Invalid resolution. Must be exchange or store_credit.' });
         }
 
         const requestDetails = await getRequestById(requestId);
@@ -9249,58 +9269,8 @@ app.post('/api/admin/resolve-exchange', authenticateAdmin, async (req, res) => {
             }
         }
 
-        // ── Resolution: REFUND (Shopify refund) ──
-        if (resolution === 'refund') {
-            console.log(`[${requestId}] Resolving exchange: issuing Shopify refund...`);
-
-            // Calculate refund amount from items
-            let items = requestDetails.items;
-            if (typeof items === 'string') { try { items = JSON.parse(items); } catch (e) { items = []; } }
-            const refundAmount = (Array.isArray(items) ? items : []).reduce((sum, item) => {
-                const price = parseFloat(item.paidPrice || item.price || 0);
-                const qty = parseInt(item.quantity || 1);
-                return sum + (price * qty);
-            }, 0) + (parseFloat(requestDetails.codCharges) || 0);
-
-            if (refundAmount <= 0) {
-                return res.status(400).json({ error: 'Cannot calculate refund amount from items' });
-            }
-
-            const refundResult = await createShopifyRefund(
-                requestDetails.orderNumber,
-                refundAmount,
-                'customer',
-                `Return/Exchange resolution: Refund for ${requestId}`
-            );
-
-            if (refundResult.success) {
-                adminNotes += `\nResolution: REFUND — Shopify refund of ₹${refundAmount} issued (Refund ID: ${refundResult.refundId})`;
-                existingHistory.push(historyEntry);
-
-                const request = await updateRequestStatus(requestId, {
-                    status: 'approved',
-                    resolution: 'refund',
-                    adminNotes,
-                    requestHistory: existingHistory
-                });
-
-                return res.json({
-                    success: true,
-                    message: 'Exchange resolved: refund issued',
-                    resolution: 'refund',
-                    refundId: refundResult.refundId,
-                    refundAmount,
-                    request
-                });
-            } else {
-                existingHistory.push({ ...historyEntry, resolution: 'refund_failed', notes: refundResult.error });
-                return res.status(500).json({
-                    success: false,
-                    error: `Shopify refund failed: ${refundResult.error}`,
-                    requestId
-                });
-            }
-        }
+        // ── Resolution: REFUND ── refused above; no payout happens from here, so the
+        //    invoice keeps its paid state and only the credit note records the return.
 
         // ── Resolution: STORE CREDIT (Shopify discount code) ──
         if (resolution === 'store_credit') {
