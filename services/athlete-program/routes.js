@@ -6,8 +6,11 @@
 // Athlete routes under /api/athlete/
 // ============================================================================
 
+const crypto = require('crypto');
+const rateLimit = require('express-rate-limit');
 const supabase = require('../../config/supabase');
 const otpService = require('../../config/otp-service');
+const { hashOperatorPassword, verifyOperatorPassword } = require('../../config/db-helpers');
 const {
   LedgerService, LevelEngine, TransitionService,
   TokenService, StandingService, AttributionService, PayoutService,
@@ -24,6 +27,181 @@ module.exports = function mountAthleteRoutes(app) {
     // For now, pass through if token exists (integrate with existing auth)
     req.adminToken = token;
     next();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // SIGN-IN CREDENTIAL HELPERS (shared by the OTP flow and the password flow)
+  // ──────────────────────────────────────────────────────────────────────────
+  // The OTP door needs a mobile that can receive an SMS. Some accounts do not
+  // have one — OFC-0019 is stored as 11 digits with a stray leading 1, so every
+  // form of it fails normalizeIndianPhone and no OTP can ever be addressed to it.
+  // A password set by an admin signs those athletes in without the phone
+  // network, and it resolves them by athlete code, which is not a phone number.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // Neither door opens for these. RESERVE and TRIAL_LAPSED still sign in: they
+  // are in the program, just not in good standing, and the portal is where they
+  // read what went wrong. The OTP route used to check only that a row existed.
+  const BLOCKED_LOGIN_STATUSES = ['REJECTED', 'SUSPENDED', 'DISCHARGED', 'BLACKLISTED'];
+  const isLoginBlocked = status => BLOCKED_LOGIN_STATUSES.includes(String(status || '').toUpperCase());
+
+  // The password columns ship in code before the SQL runs in Supabase, so a
+  // missing column must read as "not enabled yet" — never as a wrong password,
+  // which would send an athlete to their manager with a false story.
+  const isMissingColumnError = e => /PGRST204|42703/i.test(String((e && (e.code || '')) + ' ' + ((e && e.message) || e)));
+  const PW_NOT_ENABLED = 'Password sign-in is not enabled yet — run supabase_migration_athlete_password_login.sql';
+
+  const LOGIN_COLS = 'id, name, phone, athlete_no, athlete_status, password_hash, password_locked_until';
+
+  const PW_MIN_LEN = 8;
+  // scrypt cost grows with the input, so an oversized body would turn the login
+  // endpoint into a CPU attack. Refuse it instead of hashing it.
+  const PW_MAX_LEN = 200;
+
+  function passwordPolicyError(password) {
+    if (typeof password !== 'string' || !password) return 'Password is required';
+    if (password.length < PW_MIN_LEN) return `Password must be at least ${PW_MIN_LEN} characters`;
+    if (password.length > PW_MAX_LEN) return `Password must be under ${PW_MAX_LEN} characters`;
+    if (!/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) return 'Password must mix letters and numbers';
+    return null;
+  }
+
+  // Readable temp, from an alphabet with no lookalikes (no 0/o, 1/l/i, 2/z, 5/s,
+  // 8/b), grouped so it can be read out over a phone call or typed from a
+  // screenshot without a support round-trip. Returned once, stored only as a hash.
+  function generateAthletePassword() {
+    const ABC = '34679acdefghjkmnpqrstuvwxyz';
+    const pick = n => Array.from({ length: n }, () => ABC[crypto.randomInt(ABC.length)]).join('');
+    return `${pick(4)}-${pick(4)}-${pick(4)}`;
+  }
+
+  // One writer for the credential, so admin-set, admin-generated and athlete-
+  // changed passwords cannot drift apart on policy or on which columns they touch.
+  // Setting a password always clears a lockout: it is the fix for a lockout.
+  async function setAthletePassword(athleteId, password) {
+    const { data, error } = await supabase.from('influencers')
+      .update({
+        password_hash: hashOperatorPassword(password),
+        password_updated_at: new Date().toISOString(),
+        password_locked_until: null
+      })
+      .eq('id', athleteId)
+      .select('id, name, athlete_no, password_updated_at')
+      .maybeSingle();
+    if (error) throw error;
+    return data || null;
+  }
+
+  let pwDummyHash = null;
+  // Verifying against this when no account matched keeps the response time flat,
+  // so the endpoint cannot be used to enumerate which athlete codes exist.
+  const dummyPasswordHash = () =>
+    (pwDummyHash || (pwDummyHash = hashOperatorPassword(crypto.randomBytes(24).toString('hex'))));
+
+  // Failed tries are counted in memory (a wrong guess must not cost a DB write),
+  // and the lockout is persisted only once the threshold is crossed, so a Render
+  // restart cannot launder it. Keys are per athlete id once resolved, per typed
+  // identifier before that.
+  const PW_MAX_FAILS = 5;
+  const PW_LOCK_MS = 15 * 60 * 1000;
+  const pwFails = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of pwFails) if (v.until && v.until < now) pwFails.delete(k);
+  }, 5 * 60 * 1000).unref();
+
+  const pwLockMsLeft = (key, athlete) => {
+    const mem = pwFails.get(key);
+    const until = Math.max(mem && mem.until || 0, athlete && athlete.password_locked_until
+      ? new Date(athlete.password_locked_until).getTime() : 0);
+    return Math.max(0, until - Date.now());
+  };
+
+  async function pwRegisterFail(key, athlete) {
+    const hit = pwFails.get(key) || { count: 0, until: 0 };
+    hit.count++;
+    if (hit.count >= PW_MAX_FAILS) {
+      hit.until = Date.now() + PW_LOCK_MS;
+      if (athlete) {
+        await supabase.from('influencers')
+          .update({ password_locked_until: new Date(hit.until).toISOString() })
+          .eq('id', athlete.id);
+      }
+    }
+    pwFails.set(key, hit);
+    return hit;
+  }
+
+  function pwClearFails(key) {
+    pwFails.delete(key);
+  }
+
+  // A query that tolerates the password columns not existing yet, and reports any
+  // other failure without aborting the whole resolution attempt.
+  async function loginQuery(build) {
+    const { data, error } = await build();
+    if (error) {
+      if (isMissingColumnError(error)) throw error;
+      console.warn('[athlete-login] lookup error:', error.message);
+    }
+    return data;
+  }
+
+  /**
+   * Resolve a sign-in attempt to one athlete row.
+   * Accepts an athlete code (OFC-0019 / ofc19 / "OFC 0019") or a mobile in any
+   * form the person might type. Returns { athlete, reason } with reason
+   * 'code' | 'phone' | 'not_found' | 'ambiguous' | 'empty'.
+   */
+  async function findAthleteByCredential(identifier) {
+    const raw = String(identifier || '').trim();
+    if (!raw) return { athlete: null, reason: 'empty' };
+
+    const code = raw.toUpperCase().replace(/[\s-]/g, '').match(/^OFC(\d{1,6})$/);
+    if (code) {
+      const data = await loginQuery(() => supabase.from('influencers').select(LOGIN_COLS)
+        .eq('athlete_no', 'OFC-' + code[1].padStart(4, '0')).maybeSingle());
+      return { athlete: data || null, reason: data ? 'code' : 'not_found' };
+    }
+
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 6) return { athlete: null, reason: 'empty' };
+
+    const normalized = otpService.normalizeIndianPhone(raw);
+    const last10 = digits.slice(-10);
+    const candidates = new Map();
+    const collect = rows => (rows || []).forEach(r => candidates.set(r.id, r));
+
+    // Canonical 91-form first, then the legacy bare 10 digits (both formats live
+    // in influencers.phone), then a suffix match for rows stored with a stray
+    // country or trunk digit — the form that locks an athlete out of OTP.
+    if (normalized) {
+      collect(await loginQuery(() => supabase.from('influencers').select(LOGIN_COLS)
+        .eq('phone', normalized).limit(5)));
+      if (!candidates.size) {
+        collect(await loginQuery(() => supabase.from('influencers').select(LOGIN_COLS)
+          .eq('phone', normalized.substring(2)).limit(5)));
+      }
+    }
+    if (!candidates.size && /^[0-9]{10}$/.test(last10)) {
+      collect(await loginQuery(() => supabase.from('influencers').select(LOGIN_COLS)
+        .or(`phone.like.%${last10}`).limit(5)));
+    }
+
+    // The `%last10` pattern already anchors the end, but confirm against the
+    // digits we hold rather than trusting operator syntax on unknown formats.
+    const rows = [...candidates.values()]
+      .filter(r => String(r.phone || '').replace(/\D/g, '').endsWith(last10));
+    if (rows.length > 1) return { athlete: null, reason: 'ambiguous' };
+    const athlete = rows[0] || null;
+
+    // Self-heal only a clean 10-digit mobile, which is a format we can rewrite
+    // with certainty. Anything odder stays as it is — we do not know the truth.
+    if (athlete && normalized && athlete.phone === normalized.substring(2)) {
+      await supabase.from('influencers').update({ phone: normalized }).eq('id', athlete.id);
+      athlete.phone = normalized;
+    }
+    return { athlete, reason: athlete ? 'phone' : 'not_found' };
   }
 
   // ── Helper: resolve athlete from scoped token ──
@@ -95,10 +273,22 @@ module.exports = function mountAthleteRoutes(app) {
   // ── Athletes List ──
   app.get('/api/athlete-admin/athletes', authAdmin, async (req, res) => {
     try {
-      const { data, error } = await supabase
+      // password_updated_at tells the console which athletes can sign in with a
+      // password. It is selected last and dropped silently while the migration
+      // has not run, so the list cannot 500 on a column the database lacks.
+      const LIST_COLS = 'id, name, athlete_no, athlete_status, xp_total, coin_balance, standing_score, level_id, joined_at, phone, email';
+      let { data, error } = await supabase
         .from('influencers')
-        .select('id, name, athlete_no, athlete_status, xp_total, coin_balance, standing_score, level_id, joined_at, phone, email')
+        .select(`${LIST_COLS}, password_updated_at`)
         .order('created_at', { ascending: false });
+
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('influencers')
+          .select(LIST_COLS)
+          .order('created_at', { ascending: false }));
+        (data || []).forEach(a => { a.password_updated_at = null; });
+      }
 
       if (error) throw error;
 
@@ -357,6 +547,82 @@ module.exports = function mountAthleteRoutes(app) {
       });
     } catch (err) {
       console.error('[athlete-admin-portal] error:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // ATHLETE PASSWORD CREDENTIALS (admin side)
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // ── Set an athlete's password to a string the admin chose ──
+  app.post('/api/athlete-admin/athletes/:id/password', authAdmin, async (req, res) => {
+    try {
+      const athleteId = parseInt(req.params.id, 10);
+      if (!athleteId) return res.status(400).json({ error: 'Invalid athlete id' });
+      const policy = passwordPolicyError(req.body && req.body.password);
+      if (policy) return res.status(400).json({ error: policy, field: 'password' });
+
+      const row = await setAthletePassword(athleteId, req.body.password);
+      if (!row) return res.status(404).json({ error: 'Athlete not found' });
+
+      // The password itself is never echoed back or logged: this response is the
+      // one thing that ends up pasted into a chat or a screenshot.
+      console.log(`[athlete-password] password set for athlete ${row.id} (${row.name})`);
+      res.json({ success: true, data: row });
+    } catch (err) {
+      if (isMissingColumnError(err)) return res.status(503).json({ error: PW_NOT_ENABLED });
+      console.error('[athlete-password] set error:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ── Mint a temp password to hand over ──
+  // The plaintext is in this response and nowhere else, so the console shows it
+  // once with a copy button and cannot read it back later.
+  app.post('/api/athlete-admin/athletes/:id/password/generate', authAdmin, async (req, res) => {
+    try {
+      const athleteId = parseInt(req.params.id, 10);
+      if (!athleteId) return res.status(400).json({ error: 'Invalid athlete id' });
+
+      const password = generateAthletePassword();
+      const row = await setAthletePassword(athleteId, password);
+      if (!row) return res.status(404).json({ error: 'Athlete not found' });
+
+      console.log(`[athlete-password] temp password generated for athlete ${row.id} (${row.name})`);
+      res.json({ success: true, data: Object.assign({ password, shown_once: true }, row) });
+    } catch (err) {
+      if (isMissingColumnError(err)) return res.status(503).json({ error: PW_NOT_ENABLED });
+      console.error('[athlete-password] generate error:', err.message);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ── Revoke password sign-in for one athlete ──
+  // For a leaked password, or once a bad mobile on file has been corrected and
+  // OTP works again. Leaves the athlete's portal token alone; only the door
+  // closes. (A token the athlete still holds stays valid until it rotates.)
+  app.delete('/api/athlete-admin/athletes/:id/password', authAdmin, async (req, res) => {
+    try {
+      const athleteId = parseInt(req.params.id, 10);
+      if (!athleteId) return res.status(400).json({ error: 'Invalid athlete id' });
+
+      const { data, error } = await supabase.from('influencers')
+        .update({ password_hash: null, password_updated_at: null, password_locked_until: null })
+        .eq('id', athleteId)
+        .select('id, name')
+        .maybeSingle();
+      if (error) {
+        if (isMissingColumnError(error)) return res.status(503).json({ error: PW_NOT_ENABLED });
+        throw error;
+      }
+      if (!data) return res.status(404).json({ error: 'Athlete not found' });
+
+      pwClearFails('id:' + athleteId);
+      console.log(`[athlete-password] password sign-in revoked for athlete ${data.id} (${data.name})`);
+      res.json({ success: true, data: { id: data.id, password_updated_at: null } });
+    } catch (err) {
+      console.error('[athlete-password] revoke error:', err.message);
       res.status(500).json({ error: err.message });
     }
   });
@@ -761,6 +1027,12 @@ module.exports = function mountAthleteRoutes(app) {
         return res.status(404).json({ error: 'No athlete account found with this number. Please apply first.' });
       }
 
+      // Gate on standing, not just on a row existing: a suspended or discharged
+      // athlete used to be able to keep signing in over OTP.
+      if (isLoginBlocked(athlete.athlete_status)) {
+        return res.status(403).json({ error: 'This account cannot sign in right now. Contact your manager.' });
+      }
+
       // Send OTP using existing Message Central config
       const result = await otpService.sendOtp(normalized);
       console.log(`[athlete-otp] OTP sent to athlete ${athlete.id} at +${normalized} via ${result.via}`);
@@ -820,6 +1092,10 @@ module.exports = function mountAthleteRoutes(app) {
         return res.status(404).json({ error: 'No athlete account found with this number' });
       }
 
+      if (isLoginBlocked(athlete.athlete_status)) {
+        return res.status(403).json({ error: 'This account cannot sign in right now. Contact your manager.' });
+      }
+
       // Get or create PROGRESS token
       const { data: existingTokens } = await supabase
         .from('access_tokens')
@@ -851,6 +1127,156 @@ module.exports = function mountAthleteRoutes(app) {
       }
       console.error('[athlete-otp] verify error:', err.message);
       res.status(500).json({ error: 'Verification failed. Please try again.' });
+    }
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // ATHLETE PASSWORD SIGN-IN (athlete code or mobile + password → portal token)
+  // ──────────────────────────────────────────────────────────────────────────
+  // The door for athletes whose saved mobile cannot receive an SMS. It ends in
+  // exactly the same place as an OTP login — issue or rotate the athlete's
+  // PROGRESS token — so "Stay signed in?", the token storage and every scoped
+  // route behave identically. Rotating still means signing in here takes the
+  // session over from the device that held it last.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  // Per-device ceiling on top of the in-memory per-athlete lockout: one limits
+  // the spray, the other limits the guess. Successful tries are not counted, so
+  // a shared office IP does not lock out the athletes behind it.
+  const passwordLoginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: true,
+    message: { error: 'Too many sign-in attempts from this device. Try again in a few minutes, or use Send OTP.' }
+  });
+
+  app.post('/api/athlete/password/login', passwordLoginLimiter, async (req, res) => {
+    const { identifier, password } = req.body || {};
+    try {
+      if (!String(identifier || '').trim() || !password) {
+        return res.status(400).json({ error: 'Enter your athlete code or mobile number, and your password' });
+      }
+
+      let found;
+      try {
+        found = await findAthleteByCredential(identifier);
+      } catch (err) {
+        if (isMissingColumnError(err)) return res.status(503).json({ error: PW_NOT_ENABLED });
+        throw err;
+      }
+      if (found.reason === 'ambiguous') {
+        return res.status(409).json({ error: 'That number matches more than one athlete. Sign in with your athlete code instead.' });
+      }
+
+      const athlete = found.athlete;
+      const failKey = athlete ? 'id:' + athlete.id : 'who:' + String(identifier).trim().toUpperCase();
+
+      // Checked before the hash, so a lockout cannot be used to test guesses.
+      const lockedMs = pwLockMsLeft(failKey, athlete);
+      if (lockedMs > 0) {
+        return res.status(429).json({
+          error: `Too many wrong attempts. Try again in ${Math.ceil(lockedMs / 60000)} minute(s), or use Send OTP.`,
+          code: 'locked'
+        });
+      }
+
+      // One scrypt runs either way, so a wrong code and a wrong password take
+      // the same time and the endpoint cannot be used to list athletes.
+      const stored = athlete ? athlete.password_hash : dummyPasswordHash();
+      const ok = verifyOperatorPassword(String(password).slice(0, PW_MAX_LEN), stored);
+
+      if (!athlete || !ok) {
+        const hit = await pwRegisterFail(failKey, athlete);
+        // Same words whether the code is unknown or the password is wrong — the
+        // only extra detail an attacker would get is which athletes exist.
+        const generic = 'Incorrect athlete code or password';
+        if (hit.until) {
+          return res.status(429).json({
+            error: `${generic}. Too many tries — wait ${Math.ceil(PW_LOCK_MS / 60000)} minutes or use Send OTP.`,
+            code: 'locked'
+          });
+        }
+        return res.status(401).json({ error: generic });
+      }
+
+      // Standing is checked only once the credential is good, so a stranger
+      // cannot map who has been suspended by watching response codes.
+      if (isLoginBlocked(athlete.athlete_status)) {
+        return res.status(403).json({ error: 'This account cannot sign in right now. Contact your manager.' });
+      }
+
+      pwClearFails(failKey);
+      if (athlete.password_locked_until) {
+        await supabase.from('influencers').update({ password_locked_until: null }).eq('id', athlete.id);
+      }
+
+      // Get or create PROGRESS token — identical to the OTP verify path above.
+      const { data: existingTokens } = await supabase
+        .from('access_tokens')
+        .select('id')
+        .eq('influencer_id', athlete.id)
+        .eq('scope', 'PROGRESS')
+        .is('revoked_at', null)
+        .limit(1);
+
+      const rawToken = (existingTokens && existingTokens.length > 0)
+        ? await TokenService.rotate(athlete.id, 'PROGRESS')
+        : await TokenService.issue('PROGRESS', athlete.id);
+
+      console.log(`[athlete-password] athlete ${athlete.id} (${athlete.name}) signed in with a password (matched by ${found.reason})`);
+
+      res.json({
+        success: true,
+        data: {
+          token: rawToken,
+          athlete: { id: athlete.id, name: athlete.name, status: athlete.athlete_status },
+          matched_by: found.reason
+        }
+      });
+    } catch (err) {
+      console.error('[athlete-password] login error:', err.message);
+      res.status(500).json({ error: 'Could not sign in. Please try again.' });
+    }
+  });
+
+  // ── Athlete replaces their own password from inside the portal ──
+  // An admin-generated temp is meant to be swapped the moment they are in. An
+  // athlete who never had a password can open this door too — they already hold
+  // a valid PROGRESS token, which is the stronger proof.
+  app.post('/api/athlete/:token/password', authAthlete, async (req, res) => {
+    try {
+      const { influencerId, scope } = req.athleteScope;
+      if (scope !== 'PROGRESS') return res.status(403).json({ error: 'Wrong scope' });
+
+      const policy = passwordPolicyError(req.body && req.body.new_password);
+      if (policy) return res.status(400).json({ error: policy, field: 'new_password' });
+
+      const { data: athlete, error } = await supabase.from('influencers')
+        .select('id, name, password_hash')
+        .eq('id', influencerId)
+        .maybeSingle();
+      if (error) {
+        if (isMissingColumnError(error)) return res.status(503).json({ error: PW_NOT_ENABLED });
+        throw error;
+      }
+      if (!athlete) return res.status(404).json({ error: 'Athlete not found' });
+
+      // Once a password exists, changing it requires knowing it: a borrowed
+      // device left signed in must not become a silent password reset.
+      if (athlete.password_hash &&
+          !verifyOperatorPassword(String(req.body.current_password || ''), athlete.password_hash)) {
+        return res.status(401).json({ error: 'Current password is incorrect', field: 'current_password' });
+      }
+
+      const row = await setAthletePassword(influencerId, req.body.new_password);
+      console.log(`[athlete-password] athlete ${influencerId} changed their own password`);
+      res.json({ success: true, data: { password_updated_at: row && row.password_updated_at } });
+    } catch (err) {
+      if (isMissingColumnError(err)) return res.status(503).json({ error: PW_NOT_ENABLED });
+      console.error('[athlete-password] self-change error:', err.message);
+      res.status(500).json({ error: err.message });
     }
   });
 

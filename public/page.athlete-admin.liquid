@@ -1966,6 +1966,24 @@ function openAthleteDrawer(id) {
       </div>
     </div>
     <div class="ah-drawer-section">
+      <h4>Password Sign-in</h4>
+      <div style="font-size:.7rem;color:var(--muted);margin-bottom:.75rem;line-height:1.5">
+        The other door, for an athlete whose saved mobile cannot receive an OTP. They sign in with
+        ${a.athlete_no ? `<strong style="color:var(--text)">${a.athlete_no}</strong>` : '<strong style="color:var(--text)">the mobile on their profile</strong>'}
+        and this password. Only a hash is stored, so a password can be set here but never read back.
+      </div>
+      <div id="pwStatus-${a.id}" style="margin-bottom:.75rem">${passwordSignInStatus(a)}</div>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+        <button class="ah-btn ah-btn-sm" onclick="generateAthletePassword(${a.id})">Generate temp password</button>
+        <button class="ah-btn ah-btn-sm ah-btn-danger" onclick="revokeAthletePassword(${a.id})">Revoke</button>
+      </div>
+      <div style="display:flex;gap:.5rem;margin-top:.5rem">
+        <input class="ah-input" id="pwSet-${a.id}" type="text" autocomplete="off" placeholder="Or type a password (8+, letters and numbers)" style="font-size:.7rem">
+        <button class="ah-btn ah-btn-sm ah-btn-outline" onclick="setAthletePassword(${a.id})">Set</button>
+      </div>
+      <div id="pwResult-${a.id}" style="margin-top:.75rem"></div>
+    </div>
+    <div class="ah-drawer-section">
       <h4>Actions</h4>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap">
         <button class="ah-btn ah-btn-sm ah-btn-outline" onclick="openLevelModal(${a.id})">Change Level</button>
@@ -2156,6 +2174,125 @@ function copyToken(token) {
     document.body.removeChild(textArea);
     alert('Token copied to clipboard!');
   });
+}
+
+// ── PASSWORD SIGN-IN (the admin half of the athlete's password door) ──
+// A password exists so an athlete whose stored mobile cannot receive an SMS can
+// still get in — OFC-0019 is saved as 11 digits, so every OTP form of it fails.
+// Only the hash is stored, so nothing here can show a password that is already
+// set: the state an admin can read is "on, since when", from password_updated_at
+// on the athletes list. Setting one always clears a lockout too.
+function passwordSignInStatus(a) {
+  if (!a || !a.password_updated_at) {
+    return '<div style="font-size:.65rem;color:var(--muted)">No password set &mdash; this athlete can only sign in with an OTP.</div>';
+  }
+  const d = new Date(a.password_updated_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `<div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">` +
+    `<span style="font:.6rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--success);border:1px solid var(--success);padding:.25rem .5rem">password on</span>` +
+    `<span style="font-size:.65rem;color:var(--muted)">since ${d}</span></div>`;
+}
+
+// The temp lives in memory for this page view only, so "Copy login message" can
+// rebuild the text without a second look at a value the server cannot give back.
+const lastTempPassword = new Map();
+
+async function athletePasswordCall(athleteId, suffix, opts) {
+  const out = document.getElementById(`pwResult-${athleteId}`);
+  if (out) out.innerHTML = '<div style="font-size:.7rem;color:var(--muted)">Working...</div>';
+  try {
+    const res = await fetch(`${API}/athletes/${athleteId}/password${suffix}`, Object.assign({
+      headers: { 'Authorization': 'Bearer ' + adminToken, 'Content-Type': 'application/json' }
+    }, opts));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      if (out) out.innerHTML = `<div style="font-size:.7rem;color:var(--danger)">Error: ${data.error || ('Request failed (' + res.status + ')')}</div>`;
+      return null;
+    }
+    return data.data;
+  } catch (err) {
+    if (out) out.innerHTML = `<div style="font-size:.7rem;color:var(--danger)">Error: ${err.message}</div>`;
+    return null;
+  }
+}
+
+// The list cache is what the drawer renders from, so a successful write is
+// pushed back into it — otherwise reopening the drawer would still say "off".
+function markPasswordState(athleteId, updatedAt) {
+  const a = athletes.find(x => x.id === athleteId);
+  if (!a) return;
+  a.password_updated_at = updatedAt;
+  const el = document.getElementById(`pwStatus-${athleteId}`);
+  if (el) el.innerHTML = passwordSignInStatus(a);
+}
+
+async function generateAthletePassword(athleteId) {
+  const data = await athletePasswordCall(athleteId, '/generate', { method: 'POST' });
+  if (!data || !data.password) return;
+  lastTempPassword.set(athleteId, data.password);
+  markPasswordState(athleteId, data.password_updated_at);
+  const out = document.getElementById(`pwResult-${athleteId}`);
+  if (out) out.innerHTML = `
+    <div style="background:var(--surface-2);border:1px solid var(--border);padding:1rem;font-size:.7rem">
+      <div style="color:var(--success);font-weight:600;margin-bottom:.5rem">&#10003; Temp password ready</div>
+      <div style="word-break:break-all;color:var(--text);font-family:var(--mono);background:var(--bg);padding:.5rem;border:1px solid var(--border);margin-bottom:.5rem">${data.password}</div>
+      <div style="display:flex;gap:.5rem">
+        <button class="ah-btn ah-btn-sm ah-btn-outline" onclick="copyValue('${data.password}','Password')" style="flex:1">Copy</button>
+        <button class="ah-btn ah-btn-sm" onclick="copyLoginMessage(${athleteId})" style="flex:1">Copy login message</button>
+      </div>
+      <div style="color:var(--warning);font-size:.6rem;margin-top:.5rem;line-height:1.4">
+        Shown once &mdash; it is stored hashed and cannot be read back. Ask them to change it under Settings.
+      </div>
+    </div>`;
+}
+
+async function setAthletePassword(athleteId) {
+  const inp = document.getElementById(`pwSet-${athleteId}`);
+  const out = document.getElementById(`pwResult-${athleteId}`);
+  const password = inp ? inp.value : '';
+  // Checked here only to save a round trip; the route applies the same policy.
+  if (password.length < 8 || !/[a-zA-Z]/.test(password) || !/[0-9]/.test(password)) {
+    if (out) out.innerHTML = '<div style="font-size:.7rem;color:var(--danger)">At least 8 characters, mixing letters and numbers.</div>';
+    return;
+  }
+  const data = await athletePasswordCall(athleteId, '', { method: 'POST', body: JSON.stringify({ password }) });
+  if (!data) return;
+  inp.value = '';
+  lastTempPassword.delete(athleteId);
+  markPasswordState(athleteId, data.password_updated_at);
+  if (out) out.innerHTML = '<div style="font-size:.7rem;color:var(--success)">&#10003; Password set. Send it to the athlete out of band &mdash; it was never stored as text.</div>';
+}
+
+async function revokeAthletePassword(athleteId) {
+  if (!confirm('Revoke password sign-in for this athlete? They go back to OTP only. A portal session they already hold stays open until it rotates.')) return;
+  const out = document.getElementById(`pwResult-${athleteId}`);
+  const data = await athletePasswordCall(athleteId, '', { method: 'DELETE' });
+  if (!data) return;
+  lastTempPassword.delete(athleteId);
+  markPasswordState(athleteId, null);
+  if (out) out.innerHTML = '<div style="font-size:.7rem;color:var(--muted)">Password sign-in revoked.</div>';
+}
+
+function copyLoginMessage(athleteId) {
+  const a = athletes.find(x => x.id === athleteId);
+  const pw = lastTempPassword.get(athleteId);
+  if (!a || !pw) return;
+  const sign = a.athlete_no ? `your athlete code ${a.athlete_no}` : 'the mobile number on your profile';
+  copyValue(`OFFCOMFRT athlete portal: https://offcomfrt.in/pages/athlete-portal\nSign in with ${sign} and this password: ${pw}\nChange it under Settings once you are in.`, 'Login message');
+}
+
+function copyValue(text, what) {
+  const done = () => alert(what + ' copied to clipboard!');
+  const fallback = () => {
+    const textArea = document.createElement('textarea');
+    textArea.value = text;
+    document.body.appendChild(textArea);
+    textArea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textArea);
+    done();
+  };
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, fallback);
+  else fallback();
 }
 
 // ── MODAL OVERLAY CLICK & KEYBOARD ──

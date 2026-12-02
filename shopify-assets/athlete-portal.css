@@ -50,6 +50,20 @@
     .login-pane .otp-row button:disabled{opacity:.45;cursor:default}
     .login-pane .otp-timer{font:500 10px var(--m);color:var(--sdim);margin-top:8px;letter-spacing:.04em}
 
+    /* Sign-in method switch. Equal weight on both halves on purpose: a password
+       is not the consolation door for an athlete whose SMS is broken, it is just
+       the other way in, so it must not read as a footnote under the OTP form. */
+    .auth-card .auth-tabs{display:flex;margin-top:22px;border:1px solid var(--sline)}
+    /* .auth-card-prefixed because ".auth-card button" already paints every button
+       in the card solid white and full width; the tabs have to beat it. */
+    .auth-card .auth-tab{flex:1;width:auto;margin-top:0;padding:11px 8px;border:0;border-right:1px solid var(--sline);background:transparent;color:var(--sdim);font:700 10px var(--m);letter-spacing:.1em;text-transform:uppercase;cursor:pointer}
+    .auth-card .auth-tab:last-child{border-right:0}
+    .auth-card .auth-tab.active{background:#fff;color:#000}
+    .login-pane .pw-row{display:flex;gap:8px}
+    .login-pane .pw-row input{flex:1;min-width:0}
+    .login-pane .pw-row button{flex:0 0 auto;width:auto;padding:12px 14px;margin-top:10px;font:700 10px var(--m);letter-spacing:.08em;text-transform:uppercase;border:1px solid var(--sline);background:transparent;color:#fff;cursor:pointer}
+    .login-pane .pw-hint{margin:12px 0 0;font:400 11px/1.55 var(--f);letter-spacing:0;text-transform:none;color:var(--sdim)}
+
     .portal{display:none;min-height:100svh;min-height:100dvh}
     .portal.ready{display:block}
     .phone{position:relative;display:flex;flex-direction:column;width:100%;height:100svh;height:100dvh;overflow:hidden;background:var(--bg)}

@@ -25,7 +25,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
   {% # theme-check-enable RemoteAsset %}
   {% comment %} Styles and behaviour live in theme assets, not inline (this template was over Shopify's 256 KB limit). Upload the repo files shopify-assets/athlete-portal.css and shopify-assets/athlete-portal.js to Online Store > Themes > Edit code > Assets (keeping those filenames) BEFORE saving this template, otherwise the page loads unstyled and inert. {% endcomment %}
-  <link rel="stylesheet" href="{{ 'athlete-portal.css' | asset_url }}?v=21">
+  <link rel="stylesheet" href="{{ 'athlete-portal.css' | asset_url }}?v=22">
 </head>
 <body>
   <div class="loading" id="loading"><p>Loading athlete portal</p></div>
@@ -34,8 +34,16 @@
       <h1>OFFCOMFRT</h1>
       <p class="auth-sub">Athlete access</p>
 
-      <!-- Athlete OTP login. Admin entry lives in the athlete admin console, which opens a portal tab per athlete. -->
-      <div class="login-pane active" id="paneAthlete">
+      <!-- Two doors, one token. The OTP flow needs a mobile that can receive an SMS;
+           the password flow is the other way in, for athletes whose stored number
+           cannot — an admin sets it and it signs them in with no SMS at all.
+           Admin entry lives in the athlete admin console, which opens a portal tab
+           per athlete. -->
+      <div class="auth-tabs" id="authTabs" role="tablist" aria-label="Sign-in method">
+        <button type="button" class="auth-tab active" id="tabOtp" role="tab" aria-selected="true" aria-controls="paneAthlete">Send OTP</button>
+        <button type="button" class="auth-tab" id="tabPassword" role="tab" aria-selected="false" aria-controls="panePassword">Password</button>
+      </div>
+      <div class="login-pane active" id="paneAthlete" role="tabpanel" aria-labelledby="tabOtp">
         <label for="athletePhone">Mobile number</label>
         <input id="athletePhone" type="tel" inputmode="numeric" placeholder="10-digit mobile" autocomplete="tel" required>
         <div id="otpStep1">
@@ -50,6 +58,18 @@
           <div class="otp-timer" id="otpTimer"></div>
           <button type="button" id="verifyOtpBtn">Verify &amp; enter portal</button>
         </div>
+      </div>
+
+      <div class="login-pane" id="panePassword" role="tabpanel" aria-labelledby="tabPassword">
+        <label for="pwIdentifier">Athlete code or mobile</label>
+        <input id="pwIdentifier" type="text" placeholder="OFC-0019 or 10-digit mobile" autocomplete="username">
+        <label for="pwInput">Password</label>
+        <div class="pw-row">
+          <input id="pwInput" type="password" placeholder="Password" autocomplete="current-password">
+          <button type="button" id="pwToggle" aria-pressed="false" aria-label="Show password">Show</button>
+        </div>
+        <button type="button" id="pwLoginBtn">Sign in</button>
+        <p class="pw-hint">No password yet? Your manager sets one — once you are in, change it under Settings.</p>
       </div>
 
       <p id="authError"></p>
@@ -472,6 +492,6 @@
 
   </div></main>
 
-<script src="{{ 'athlete-portal.js' | asset_url }}?v=22" defer></script>
+<script src="{{ 'athlete-portal.js' | asset_url }}?v=23" defer></script>
 </body>
 </html>

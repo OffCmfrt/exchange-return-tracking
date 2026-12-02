@@ -414,6 +414,12 @@ function renderAvSettings(){
     <button class="sb-savebtn" type="button" id="avSaveProfile">Save changes</button>
     <button class="sb-cancelbtn" type="button" onclick="renderAvSettings()">Cancel</button>
     <div class="rule"></div>
+    <div class="kick">Password</div>
+    <div class="sb-field"><label>Current password</label><input type="password" id="avPwCur" autocomplete="current-password" placeholder="Blank if you never set one"></div>
+    <div class="sb-field"><label>New password</label><input type="password" id="avPwNew" autocomplete="new-password" placeholder="8+ characters, letters and numbers"></div>
+    <div class="sb-field"><label>Repeat new password</label><input type="password" id="avPwConfirm" autocomplete="new-password"></div>
+    <button class="sb-savebtn" type="button" id="avPwSave">Change password</button>
+    <div class="rule"></div>
     <div class="kick">Preferences</div>
     <div><div class="setrow"><div><b>Show me on the leaderboard</b><em>Off means you still earn, you just stop appearing</em></div><button class="sw" type="button" aria-pressed="${a.leaderboard_opt_out?'false':'true'}" aria-label="Leaderboard"></button></div><div class="setrow"><div><b>WhatsApp nudges</b><em>Deadlines and approvals only. Never marketing.</em></div><button class="sw" type="button" aria-pressed="true" aria-label="Nudges"></button></div></div>
     <div class="rule"></div>
@@ -430,6 +436,7 @@ function renderAvSettings(){
     };
   });
   $('signoutAll').onclick=()=>{closeAvSheet();signOut();toast('Signed out','everywhere')};
+  $('avPwSave').onclick=()=>savePassword('avPw');
 }
 
 // ── Sidebar account ──
@@ -653,6 +660,11 @@ function sbRenderSettings(){
     <div class="sb-field"><label>Address type</label><select id="editAddrType"><option value="home"${a.address_type==='home'?' selected':''}>Home</option><option value="office"${a.address_type==='office'?' selected':''}>Office</option></select></div>
     <button class="sb-savebtn" type="button" id="sbSaveProfile">Save changes</button>
     <button class="sb-cancelbtn" type="button" onclick="sbRenderSettings()">Cancel</button>
+    <div class="sb-kick" style="margin-top:16px">Password</div>
+    <div class="sb-field"><label>Current password</label><input type="password" id="sbPwCur" autocomplete="current-password" placeholder="Blank if you never set one"></div>
+    <div class="sb-field"><label>New password</label><input type="password" id="sbPwNew" autocomplete="new-password" placeholder="8+ characters, letters and numbers"></div>
+    <div class="sb-field"><label>Repeat new password</label><input type="password" id="sbPwConfirm" autocomplete="new-password"></div>
+    <button class="sb-savebtn" type="button" id="sbPwSave">Change password</button>
     <div class="sb-kick" style="margin-top:16px">Preferences</div>
     <div class="sb-shiprow" style="padding:10px 0;border-bottom:1px solid var(--line)"><div><b>Show on leaderboard</b><em>Off means you still earn, just hidden</em></div><button class="sb-chip" type="button" onclick="this.textContent=this.textContent==='On'?'Off':'On';toast(this.textContent==='On'?'Visible':'Hidden','')">${a.leaderboard_opt_out?'Off':'On'}</button></div>
     <div class="sb-shiprow" style="padding:10px 0"><div><b>WhatsApp nudges</b><em>Deadlines and approvals only</em></div><span class="sb-chip go">On</span></div>
@@ -661,6 +673,30 @@ function sbRenderSettings(){
     <button class="sb-danger" type="button" onclick="signOut();toast('Signed out','everywhere')">Sign out everywhere</button>
     <p class="sb-note">Use this if you have lost a phone. Every session ends, including this one.</p>`;
   $('sbSaveProfile').onclick=saveProfile;
+  $('sbPwSave').onclick=()=>savePassword('sbPw');
+}
+
+// Swapping an admin-generated temp for a private one. The mobile sheet and the
+// desktop panel render the same three fields, so one function takes the id
+// prefix instead of a second copy of the logic — the two surfaces cannot share
+// ids the way renderAvSettings and sbRenderSettings already do not.
+// A blank "current" is accepted by the server only while no password exists;
+// once one does, changing it means knowing it, so a borrowed device left signed
+// in cannot quietly take over the account.
+async function savePassword(prefix){
+  const cur=$(prefix+'Cur'),nw=$(prefix+'New'),cf=$(prefix+'Confirm'),btn=$(prefix+'Save');
+  if(!cur||!nw||!cf||!btn)return;
+  if(nw.value!==cf.value){toast('The two new passwords do not match','');return}
+  btn.disabled=true;btn.textContent='Saving…';
+  try{
+    await api('/password',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({current_password:cur.value,new_password:nw.value})});
+    cur.value='';nw.value='';cf.value='';
+    toast('Password changed','Use it next time you sign in');
+  }catch(e){
+    toast(e.message||'Could not change the password','');
+  }
+  btn.disabled=false;btn.textContent='Change password';
 }
 
 async function saveProfile(){
@@ -2477,6 +2513,11 @@ document.addEventListener('DOMContentLoaded',()=>{
     $('otpTimer').textContent='';
     otpPhone=null;
     pendingToken=null;
+    // A sign-out (or a rejected token) must not leave a typed password sitting in
+    // the DOM for the next person to find. The chosen tab is left alone — an
+    // athlete who signs in by password should not be pushed back to the SMS door.
+    if($('pwInput'))$('pwInput').value='';
+    if($('pwLoginBtn')){$('pwLoginBtn').disabled=false;$('pwLoginBtn').textContent='Sign in'}
     // Guarded: a theme still on the previous template has no stay card, and a
     // half-finished upload must not break the rest of the login screen.
     if($('stayCard'))$('stayCard').hidden=true;
@@ -2564,6 +2605,90 @@ document.addEventListener('DOMContentLoaded',()=>{
       btn.disabled=false;btn.textContent='Verify & enter portal';
     }
   };
+
+  // ── Password sign-in ──
+  // The other door for athletes whose stored mobile cannot receive an SMS: an
+  // admin sets the password, the athlete signs in with their athlete code, which
+  // is not a phone number and cannot be malformed. It lands on the same
+  // askStay() call, so token storage, "Stay signed in" and every scoped route
+  // behave exactly as after an OTP. Everything below is guarded — a theme still
+  // on the previous template has no password pane and must keep working.
+  const TAB_KEY='ap_login_tab';
+  function setAuthTab(tab,remember){
+    const pw=tab==='password';
+    if($('paneAthlete'))$('paneAthlete').classList.toggle('active',!pw);
+    if($('panePassword'))$('panePassword').classList.toggle('active',pw);
+    if($('tabOtp')){$('tabOtp').classList.toggle('active',!pw);$('tabOtp').setAttribute('aria-selected',String(!pw))}
+    if($('tabPassword')){$('tabPassword').classList.toggle('active',pw);$('tabPassword').setAttribute('aria-selected',String(pw))}
+    if($('authError'))$('authError').textContent='';
+    if(remember){try{localStorage.setItem(TAB_KEY,pw?'password':'otp')}catch(e){}}
+  }
+  let lastTab='otp';
+  try{lastTab=localStorage.getItem(TAB_KEY)==='password'?'password':'otp'}catch(e){}
+  // Only restore it when the new markup is actually there, otherwise the tabs
+  // would report a pane the half-uploaded theme cannot show.
+  if(lastTab==='password'&&$('panePassword'))setAuthTab('password');
+  if($('tabOtp'))$('tabOtp').onclick=()=>setAuthTab('otp',true);
+  if($('tabPassword'))$('tabPassword').onclick=()=>setAuthTab('password',true);
+
+  // Reveal / hide: a masked field only hides typos, and a temp password read out
+  // over the phone is exactly the thing an athlete will mistype.
+  if($('pwToggle'))$('pwToggle').onclick=()=>{
+    const inp=$('pwInput');
+    if(!inp)return;
+    const show=inp.type==='password';
+    inp.type=show?'text':'password';
+    $('pwToggle').textContent=show?'Hide':'Show';
+    $('pwToggle').setAttribute('aria-pressed',String(show));
+    $('pwToggle').setAttribute('aria-label',show?'Hide password':'Show password');
+    inp.focus();
+  };
+
+  if($('pwLoginBtn'))$('pwLoginBtn').onclick=async()=>{
+    $('authError').textContent='';
+    const identifier=($('pwIdentifier').value||'').trim();
+    // Sent as typed: a password may legitimately end or start with a space, and
+    // the server does the length checks.
+    const password=$('pwInput')?$('pwInput').value:'';
+    if(!identifier||!password){$('authError').textContent='Enter your athlete code or mobile, and your password';return}
+    const btn=$('pwLoginBtn');
+    btn.disabled=true;btn.textContent='Signing in…';
+    try{
+      const r=await fetch(`${BASE}/api/athlete/password/login`,{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({identifier,password})
+      });
+      const data=await r.json();
+      if(!r.ok)throw new Error(data.error||'Could not sign in');
+      // A 200 without a token would leave the athlete on the stay prompt with
+      // nothing to store, so it is treated as a failed sign-in rather than a login.
+      if(!data.data||!data.data.token)throw new Error('Sign-in returned no session — try again or use Send OTP');
+      dbg(`Password sign-in — athlete: ${data.data?.athlete?.name||'unknown'} (matched by ${data.data?.matched_by||'?'})`,'ok');
+      if($('pwInput'))$('pwInput').value='';
+      askStay(data.data.token);
+    }catch(e){
+      $('authError').textContent=e.message||'Could not sign in';
+      dbg(`Password sign-in failed: ${e.message}`,'err');
+    }finally{
+      btn.disabled=false;btn.textContent='Sign in';
+    }
+  };
+
+  // Enter submits whichever pane the athlete is typing in. The buttons stay
+  // type="button" and the form still blocks its default, so the page never
+  // reloads — a reload here would throw away the OTP step-2 timers.
+  const enterSubmits=(ids,btnId)=>ids.forEach(id=>{
+    const el=$(id);
+    if(el)el.addEventListener('keydown',e=>{
+      if(e.key!=='Enter')return;
+      e.preventDefault();
+      const b=$(btnId);
+      if(b&&!b.disabled)b.click();
+    });
+  });
+  enterSubmits(['athletePhone'],'sendOtpBtn');
+  enterSubmits(['otpInput'],'verifyOtpBtn');
+  enterSubmits(['pwIdentifier','pwInput'],'pwLoginBtn');
 
   // The code is good — the last step is one question: keep this device signed
   // in, or fall back to the tab-only session the portal always had. Nothing is
