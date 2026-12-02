@@ -542,7 +542,7 @@ module.exports = function mountAthleteRoutes(app) {
       if (templateIds.length > 0) {
         const { data: templates } = await supabase
           .from('task_templates')
-          .select('id, title, type, platform, xp_value, coin_value')
+          .select('id, title, brief_md, type, platform, xp_value, coin_value')
           .in('id', templateIds);
         (templates || []).forEach(t => { tasksMap[t.id] = t; });
       }
@@ -553,6 +553,7 @@ module.exports = function mountAthleteRoutes(app) {
         return {
           ...a,
           task_title: task.title || `Task #${a.task_template_id}`,
+          task_brief: task.brief_md || null,
           task_type: task.type || null,
           task_platform: task.platform || null,
           xp_value: task.xp_value || 0,
