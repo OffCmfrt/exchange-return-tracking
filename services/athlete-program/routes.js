@@ -852,7 +852,16 @@ module.exports = function mountAthleteRoutes(app) {
   app.patch('/api/athlete-admin/assignments/:id/review', authAdmin, async (req, res) => {
     try {
       const { id } = req.params;
-      const { status, reason } = req.body;
+      const { status, reason, note } = req.body;
+
+      // The note is what the athlete reads in the portal — a changes request
+      // without one leaves them staring at a bare "CHANGES_REQUESTED".
+      const reviewNote = String(note || reason || '').trim();
+      if (status === 'CHANGES_REQUESTED' && !reviewNote) {
+        const err = new Error('note is required — tell the athlete what to fix');
+        err.status = 400;
+        throw err;
+      }
 
       // Fetch current assignment to check if we need intermediate transition
       const { data: currentAssignment } = await supabase
@@ -862,14 +871,15 @@ module.exports = function mountAthleteRoutes(app) {
         .single();
 
       // If assignment is SUBMITTED and admin wants to approve/reject/changes,
-      // first transition to UNDER_REVIEW automatically
+      // first transition to UNDER_REVIEW automatically (no note on the hop —
+      // only the final transition writes it)
       if (currentAssignment?.status === 'SUBMITTED' && 
           ['APPROVED', 'CHANGES_REQUESTED', 'REJECTED'].includes(status)) {
-        await TransitionService.move('assignment', parseInt(id), 'UNDER_REVIEW', req.adminToken, reason);
+        await TransitionService.move('assignment', parseInt(id), 'UNDER_REVIEW', req.adminToken, reason, null);
       }
 
       // Now perform the requested transition
-      const result = await TransitionService.move('assignment', parseInt(id), status, req.adminToken, reason);
+      const result = await TransitionService.move('assignment', parseInt(id), status, req.adminToken, reason, reviewNote || null);
 
       // If approved, award XP
       if (status === 'APPROVED') {
@@ -3111,18 +3121,24 @@ module.exports = function mountAthleteRoutes(app) {
   // Simplified approve endpoint that also accepts a batch of assignment IDs
   app.post('/api/athlete-admin/assignments/bulk-approve', authAdmin, async (req, res) => {
     try {
-      const { assignment_ids, status, reason } = req.body;
+      const { assignment_ids, status, reason, note } = req.body;
       if (!assignment_ids || !Array.isArray(assignment_ids) || assignment_ids.length === 0) {
         return res.status(400).json({ error: 'assignment_ids array is required' });
       }
       if (!['APPROVED', 'REJECTED', 'CHANGES_REQUESTED'].includes(status)) {
         return res.status(400).json({ error: 'status must be APPROVED, REJECTED, or CHANGES_REQUESTED' });
       }
+      // Same rule as the single-review endpoint: a changes request must say
+      // what the athlete has to fix, or the portal shows a bare status.
+      const bulkNote = String(note || '').trim();
+      if (status === 'CHANGES_REQUESTED' && !bulkNote) {
+        return res.status(400).json({ error: 'note is required — tell the athlete what to fix' });
+      }
 
       const results = [];
       for (const id of assignment_ids) {
         try {
-          const result = await TransitionService.move('assignment', parseInt(id), status, req.adminToken, reason);
+          const result = await TransitionService.move('assignment', parseInt(id), status, req.adminToken, reason, bulkNote || null);
           
           // If approved, award XP/coins
           if (status === 'APPROVED') {

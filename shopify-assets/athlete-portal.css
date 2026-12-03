@@ -1182,6 +1182,12 @@
     @media(min-width:768px){.slink{font-size:11.5px}}
     .slink:hover{color:var(--dim)}
     .scaption{margin:0;font-size:11px;line-height:1.45;color:rgba(255,255,255,.75)}
+        /* Admin review note on a changes-requested card — the one line the
+           athlete needs, so it leads the card in the request's amber. */
+        .srow.srow-note{border-bottom:1px solid rgba(251,191,36,.18)}
+        .srow.srow-note .slab{color:#fbbf24}
+        .snote{margin:0;font-size:11.5px;line-height:1.5;color:rgba(251,191,36,.9);white-space:pre-wrap}
+        @media(min-width:768px){.snote{font-size:12.5px}}
     .sval{color:rgba(255,255,255,.6);font-size:10.5px}
     .sval.on{color:#22c55e}
     .sresubmit{display:inline-block;margin-top:10px;font-family:var(--m);font-size:9px;letter-spacing:.1em;text-transform:uppercase;font-weight:700;color:#000;background:#fbbf24;border:0;padding:8px 16px;border-radius:5px;cursor:pointer;transition:transform .15s,background .2s}
@@ -1203,6 +1209,10 @@
     .pd-val{color:rgba(255,255,255,.6);font-size:10.5px}
     .pd-approved{display:flex;align-items:center;gap:6px;color:#22c55e;font-size:11px;font-weight:600;padding-top:8px;border-bottom:0}
     .pd-approved svg{width:14px;height:14px;fill:none;stroke:#22c55e;stroke-width:2;flex:none}
+    /* Admin review note inside the dossier proof panel */
+    .pd-note .pd-lab{color:#fbbf24}
+    .pd-note-text{margin:0;font-size:11.5px;line-height:1.5;color:rgba(251,191,36,.9);white-space:pre-wrap}
+    @media(min-width:768px){.pd-note-text{font-size:12.5px}}
 
     .scrollcue{display:grid;grid-template-columns:1fr auto auto;gap:9px;align-items:center;border:1px solid var(--line);padding:9px 11px;font-size:11px;color:var(--dim);flex:none;cursor:pointer;margin-top:2px;border-radius:6px}
     .scrollcue b{color:#fff;font-weight:700}

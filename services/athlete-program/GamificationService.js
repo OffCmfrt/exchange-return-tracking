@@ -149,11 +149,18 @@ const GamificationService = {
     const assignmentIds = (picks || []).map(p => p.assignment_id).filter(Boolean);
     let assignmentsMap = {};
     if (assignmentIds.length > 0) {
-      const { data: assignments } = await supabase
+      const { data: assignments, error: assignErr } = await supabase
         .from('assignments')
-        .select('id, status, submitted_at, reviewed_at, attempt_no, xp_awarded, coin_awarded')
+        .select('id, status, submitted_at, reviewed_at, attempt_no, xp_awarded, coin_awarded, review_note')
         .in('id', assignmentIds);
-      (assignments || []).forEach(a => { assignmentsMap[a.id] = a; });
+      // review_note only exists once the review-note migration has run; fall
+      // back to the old select so the Tasks tab never breaks on schema drift.
+      const rows = assignErr
+        ? (await supabase.from('assignments')
+            .select('id, status, submitted_at, reviewed_at, attempt_no, xp_awarded, coin_awarded')
+            .in('id', assignmentIds)).data
+        : assignments;
+      (rows || []).forEach(a => { assignmentsMap[a.id] = a; });
     }
 
     // Fetch latest submission proof details for each assignment
@@ -184,6 +191,7 @@ const GamificationService = {
         assignment_id: pick?.assignment_id || null,
         submitted_at: assignment?.submitted_at || null,
         reviewed_at: assignment?.reviewed_at || null,
+        review_note: assignment?.review_note || null,
         attempt_no: assignment?.attempt_no || null,
         xp_awarded: assignment?.xp_awarded || null,
         coin_awarded: assignment?.coin_awarded || null,
@@ -2079,16 +2087,22 @@ const GamificationService = {
     // old fixed 50. Each source is capped at the same number and the merged
     // stream is trimmed back to `limit` after sorting.
     const limit = Math.min(Math.max(parseInt(opts.limit, 10) || 50, 1), 300);
-    const [assignments, entries, movements] = await Promise.all([
-      supabase.from('assignments').select('id, status, submitted_at, reviewed_at, xp_awarded, coin_awarded, task_templates(title)').eq('influencer_id', influencerId).order('updated_at', { ascending: false }).limit(limit),
+    let [assignments, entries, movements] = await Promise.all([
+      supabase.from('assignments').select('id, status, submitted_at, reviewed_at, xp_awarded, coin_awarded, review_note, task_templates(title)').eq('influencer_id', influencerId).order('updated_at', { ascending: false }).limit(limit),
       supabase.from('ledger_entries').select('id, currency, amount, reason_code, balance_after, idempotency_key, created_at').eq('influencer_id', influencerId).order('created_at', { ascending: false }).limit(limit),
       supabase.from('level_history').select('id, direction, reason_code, occurred_at').eq('influencer_id', influencerId).order('occurred_at', { ascending: false }).limit(limit)
     ]);
+    // review_note is a new column — if the migration has not run, the whole
+    // log would 500, so retry with the pre-migration select instead.
+    if (assignments.error && assignments.error.code === '42703') {
+      assignments = await supabase
+        .from('assignments').select('id, status, submitted_at, reviewed_at, xp_awarded, coin_awarded, task_templates(title)').eq('influencer_id', influencerId).order('updated_at', { ascending: false }).limit(limit);
+    }
     if (assignments.error) throw assignments.error;
     if (entries.error) throw entries.error;
     if (movements.error) throw movements.error;
     const events = [
-      ...(assignments.data || []).map(item => ({ id: `mission-${item.id}`, type: 'MISSION', title: item.task_templates?.title || 'Mission updated', detail: item.status, status: item.status, xp: item.xp_awarded || 0, coins: item.coin_awarded || 0, occurred_at: item.reviewed_at || item.submitted_at })),
+      ...(assignments.data || []).map(item => ({ id: `mission-${item.id}`, type: 'MISSION', title: item.task_templates?.title || 'Mission updated', detail: item.status, status: item.status, review_note: item.review_note || null, xp: item.xp_awarded || 0, coins: item.coin_awarded || 0, occurred_at: item.reviewed_at || item.submitted_at })),
       ...(entries.data || []).map(item => {
         // The cabinet a run was played on is only recoverable from the idempotency
         // key, so resolve it here and let the journal name the game instead of

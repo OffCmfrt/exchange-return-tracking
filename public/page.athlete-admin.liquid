@@ -2073,7 +2073,24 @@ async function rejectApp(id) {
 }
 async function reviewAssignment(id, action) {
   const statusMap = { approve: 'APPROVED', changes: 'CHANGES_REQUESTED', reject: 'REJECTED' };
-  await fetch(`${API}/assignments/${id}/review`, { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + adminToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: statusMap[action] }) });
+  // The note is shown verbatim in the athlete portal — a changes request
+  // without one is rejected by the API, so collect it here first.
+  let note = '';
+  if (action === 'changes') {
+    note = prompt('What should the athlete fix? (shown in their portal)', '');
+    if (note === null) return;
+    note = note.trim();
+    if (!note) { alert('A note is required — the athlete needs to know what to change.'); return; }
+  } else if (action === 'reject') {
+    note = prompt('Reason for rejection (optional, shown to the athlete):', '') || '';
+    note = note.trim();
+  }
+  const res = await fetch(`${API}/assignments/${id}/review`, { method: 'PATCH', headers: { 'Authorization': 'Bearer ' + adminToken, 'Content-Type': 'application/json' }, body: JSON.stringify({ status: statusMap[action], note: note || undefined }) });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert(data.error || 'Review failed');
+    return;
+  }
   await refreshData();
 }
 async function changeStatus(id, status) {

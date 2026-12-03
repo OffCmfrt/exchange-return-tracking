@@ -113,9 +113,10 @@ const TransitionService = {
    * @param {string} toState
    * @param {string} actor — who is making this change
    * @param {string} [reasonCode]
+   * @param {string} [note] — human review note persisted on assignments
    * @returns {Promise<{success: boolean, from: string, to: string, sideEffects: string[]}>}
    */
-  async move(entityType, id, toState, actor = 'system', reasonCode = null) {
+  async move(entityType, id, toState, actor = 'system', reasonCode = null, note = null) {
     const machine = STATE_MACHINES[entityType];
     if (!machine) throw new Error(`Unknown entity type: ${entityType}`);
 
@@ -166,10 +167,35 @@ const TransitionService = {
       updateData.reviewed_by = actor;
     }
 
-    const { error: updateErr } = await supabase
+    // Persist the admin's review note so the athlete portal can show WHY the
+    // work came back, not just that it did. The intermediate SUBMITTED ->
+    // UNDER_REVIEW hop sends no note, so it never overwrites a real one.
+    if (entityType === 'assignment' && note !== undefined) {
+      const trimmed = typeof note === 'string' ? note.trim() : note;
+      if (trimmed) updateData.review_note = trimmed;
+    }
+
+    // A resubmission voids the previous request — the old note must not keep
+    // showing against the athlete's new proof.
+    if (entityType === 'assignment' && toState === 'SUBMITTED') {
+      updateData.review_note = null;
+    }
+
+    let { error: updateErr } = await supabase
       .from(table)
       .update(updateData)
       .eq('id', id);
+
+    // review_note may not exist yet if the migration has not run — retry
+    // without it so the transition itself never 500s on a missing column.
+    if (updateErr && updateErr.code === '42703' && 'review_note' in updateData) {
+      console.warn(`[TransitionService] review_note column missing, retrying without it (run supabase_migration_assignment_review_note.sql)`);
+      delete updateData.review_note;
+      ({ error: updateErr } = await supabase
+        .from(table)
+        .update(updateData)
+        .eq('id', id));
+    }
 
     if (updateErr) throw updateErr;
 

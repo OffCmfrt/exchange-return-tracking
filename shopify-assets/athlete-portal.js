@@ -865,6 +865,7 @@ function renderTasks(){
           <span class="sstatus ${statusClass}">${statusLabel}</span>
         </div>
         <div class="scard-body">
+          ${isResubmit&&t.review_note?`<div class="srow srow-note"><span class="slab">To fix</span><p class="snote">${esc(t.review_note)}</p></div>`:''}
           ${s.post_url?`<div class="srow"><span class="slab">Proof link</span><a class="slink" href="${esc(s.post_url)}" target="_blank" rel="noopener">${esc(s.post_url.length>48?s.post_url.slice(0,48)+'…':s.post_url)}</a></div>`:''}
           ${s.caption?`<div class="srow"><span class="slab">Caption</span><p class="scaption">${esc(s.caption)}</p></div>`:''}
           ${s.disclosure_found?`<div class="srow"><span class="slab">Disclosure</span><span class="sval on">#ad included</span></div>`:''}
@@ -936,7 +937,7 @@ function renderTasks(){
     $('bannerSub').textContent='Awaiting admin review';
   }else if(changesReq.length){
     $('bannerTitle').textContent='Changes requested';
-    $('bannerSub').textContent='Resubmit your proof';
+    $('bannerSub').textContent=changesReq[0].review_note?String(changesReq[0].review_note).slice(0,90):'Resubmit your proof';
   }else if(focus&&focus.picked){
     $('bannerTitle').textContent='Mission in progress';
     $('bannerSub').textContent=focus.title||'Submit your proof';
@@ -1048,7 +1049,16 @@ function renderDossier(t,pick){
   const sub=t.submission;
   const proofEl=$('dossProof');
   if(proofEl){
-    if(sub&&sub.post_url&&['SUBMITTED','UNDER_REVIEW','APPROVED','COMPLETED'].includes(t.pick_status)){
+    // A changes-requested mission may carry the admin's note; show it even
+    // when no proof link is present so the athlete always knows what to fix.
+    if(t.pick_status==='CHANGES_REQUESTED'&&t.review_note){
+      proofEl.hidden=false;
+      proofEl.innerHTML=`
+        <div class="proof-detail">
+          <div class="pd-row pd-note"><span class="pd-lab">To fix</span><p class="pd-note-text">${esc(t.review_note)}</p></div>
+          ${sub&&sub.post_url?`<div class="pd-row"><span class="pd-lab">Proof link</span><a class="pd-link" href="${esc(sub.post_url)}" target="_blank" rel="noopener">${esc(sub.post_url)}</a></div>`:''}
+        </div>`;
+    }else if(sub&&sub.post_url&&['SUBMITTED','UNDER_REVIEW','APPROVED','COMPLETED'].includes(t.pick_status)){
       proofEl.hidden=false;
       proofEl.innerHTML=`
         <div class="proof-detail">
@@ -1821,6 +1831,9 @@ function logDetail(e){
     if(logGame(e))return logReason(e.detail);
     return e.balance_after!==undefined&&e.balance_after!==null?`Balance ${Number(e.balance_after).toLocaleString('en-IN')}`:'';
   }
+  // Mission rows carry the admin's review note in place of the raw status
+  // token, which is the one line the athlete actually needs to read.
+  if(kind==='MISSION'&&e.review_note)return String(e.review_note);
   return logReason(e.detail);
 }
 function logWhen(iso){
@@ -1850,7 +1863,11 @@ function logValue(e){
     const bits=[];
     if(Number(e.xp))bits.push('+'+Number(e.xp)+' XP');
     if(Number(e.coins))bits.push('+'+Number(e.coins)+' coins');
-    return {text:bits.join(' \u00B7 ')||String(e.status||'').replace(/_/g,' '),dir:bits.length?'pos':''};
+    if(bits.length)return {text:bits.join(' \u00B7 '),dir:'pos'};
+    const st=String(e.status||'');
+    if(st==='CHANGES_REQUESTED')return {text:e.review_note?'Resubmit needed':'Changes requested',dir:''};
+    if(st==='REJECTED')return {text:'Rejected',dir:'neg'};
+    return {text:st.replace(/_/g,' '),dir:''};
   }
   if(kind==='CLIMB'){
     const down=String(e.direction||'').toUpperCase()==='DOWN';
@@ -1950,6 +1967,7 @@ function actMore(n){
     ['Kind',LOG_KIND_LABEL[n.kind]||n.kind],
     ['Reason code',e.detail?String(e.detail):null],
     ['Status',e.status?String(e.status).replace(/_/g,' '):null],
+    ['Admin note',e.review_note?String(e.review_note):null],
     ['XP',e.xp?String(e.xp):null],
     ['Coins',e.coins?String(e.coins):null],
     ['Amount',e.amount!==undefined&&e.amount!==null?String(e.amount):null],
