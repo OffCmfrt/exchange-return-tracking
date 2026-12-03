@@ -1,17 +1,20 @@
 // ============================================================================
-// CommissionService — the single source of truth for the commission ladder
+// CommissionService — the single source of truth for commission rates
 // ----------------------------------------------------------------------------
-// Commission belongs to the comfort level, not to the athlete row: every
-// promotion raises the rate paid on every attributed order. Resolution order
-// for a level's rate:
-//   1. comfort_levels.commission_pct          (admin-editable, canonical)
-//   2. comfort_levels.perks.commission_pct    (where the ladder was first seeded)
-//   3. program_settings 'commission.default_pct'
-//   4. 7 — the flat rate the programme launched with
+// Commission belongs to the comfort level, with one exception an operator can
+// set per athlete. Resolution order for the rate an order pays:
+//   1. influencers.commission_pct_override    (per-athlete pin, admin-only)
+//   2. comfort_levels.commission_pct          (the ladder, admin-editable)
+//   3. comfort_levels.perks.commission_pct    (where the ladder was first seeded)
+//   4. program_settings 'commission.default_pct'
+//   5. 7 — the flat rate the programme launched with
+//
+// An override is NULL for almost every athlete, so the ladder stays the norm and
+// a promotion still raises the rate the day the override is cleared.
 //
 // The rate an order was placed at is frozen on attributed_orders.commission_rate
 // and is never recalculated (domain spec §06: commission is frozen at order
-// time), so raising a level's rate only ever affects future orders.
+// time), so raising a rate only ever affects future orders.
 // ============================================================================
 
 const supabase = require('../../config/supabase');
@@ -21,6 +24,18 @@ const LADDER_TTL_MS = 15000;
 const MAX_RATE = 60;
 
 const ladderCache = { at: 0, rows: null };
+
+// influencers.commission_pct_override ships in code before the SQL runs in
+// Supabase. The override is read on the order-attribution hot path, so a
+// missing column is remembered after the first failure instead of costing a
+// retry query on every read.
+let overrideColumnReady = true;
+
+const MISSING_OVERRIDE = 'influencers.commission_pct_override is missing — run supabase_migration_athlete_commission_override.sql in the Supabase SQL Editor first';
+
+function isMissingColumnError(error) {
+  return /PGRST204|42703/i.test(String((error && (error.code || '')) + ' ' + ((error && error.message) || error)));
+}
 
 function toPct(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -36,6 +51,11 @@ const CommissionService = {
     if (!level) return null;
     const column = toPct(level.commission_pct);
     return column !== null ? column : toPct(level.perks?.commission_pct);
+  },
+
+  /** An athlete row's own pinned rate, or null when they follow the ladder. */
+  overrideOf(athlete) {
+    return athlete ? toPct(athlete.commission_pct_override) : null;
   },
 
   /** Drop the cached ladder — call after an admin edit so athletes see it immediately. */
@@ -70,8 +90,65 @@ const CommissionService = {
   },
 
   /**
-   * Rate for one athlete: their level's rate plus the next and top rungs, so a
-   * caller can render "you are at 5%, 7% at the next level" without extra reads.
+   * One athlete's pinned rate, or null when they follow the ladder. Reads only
+   * the override column so the note (an internal reason) never travels with it.
+   * Degrades to null while the migration has not run.
+   */
+  async getOverride(influencerId) {
+    if (!overrideColumnReady) return null;
+    const { data, error } = await supabase
+      .from('influencers')
+      .select('id, commission_pct_override')
+      .eq('id', influencerId)
+      .maybeSingle();
+    if (error) {
+      if (isMissingColumnError(error)) {
+        overrideColumnReady = false;
+        return null;
+      }
+      throw error;
+    }
+    return toPct(data?.commission_pct_override);
+  },
+
+  /**
+   * Pinned rates for many athletes at once — id -> { commission_pct, note,
+   * updated_at }. Used by the admin console list so it never needs N queries.
+   * Empty when the migration has not run.
+   */
+  async getOverridesFor(influencerIds) {
+    const map = {};
+    const ids = (influencerIds || []).filter(Boolean);
+    if (!ids.length || !overrideColumnReady) return map;
+
+    for (let i = 0; i < ids.length; i += 200) {
+      const chunk = ids.slice(i, i + 200);
+      const { data, error } = await supabase
+        .from('influencers')
+        .select('id, commission_pct_override, commission_pct_note, commission_pct_updated_at')
+        .in('id', chunk);
+      if (error) {
+        if (isMissingColumnError(error)) {
+          overrideColumnReady = false;
+          break;
+        }
+        throw error;
+      }
+      (data || []).forEach(row => {
+        map[row.id] = {
+          commission_pct: toPct(row.commission_pct_override),
+          note: row.commission_pct_note || null,
+          updated_at: row.commission_pct_updated_at || null
+        };
+      });
+    }
+    return map;
+  },
+
+  /**
+   * Rate for one athlete: their pinned rate if they have one, otherwise their
+   * level's rate, plus the next and top rungs, so a caller can render "you are
+   * at 5%, 7% at the next level" without extra reads.
    *
    * Rates hold across rungs (a level keeps the rate of the anchor below it),
    * so next_rate is the rung right above while next_change_rate is the next rung
@@ -81,25 +158,56 @@ const CommissionService = {
    * @param {{fallback?: number|null}} options — rate to use when the athlete has no level
    */
   async getForAthlete(influencerId, { fallback = null } = {}) {
-    const { data: athlete, error } = await supabase
-      .from('influencers')
-      .select('level_id')
-      .eq('id', influencerId)
-      .maybeSingle();
-    if (error) throw error;
+    let athlete = null;
+    let readOverride = false;
+    if (overrideColumnReady) {
+      const { data, error } = await supabase
+        .from('influencers')
+        .select('level_id, commission_pct_override')
+        .eq('id', influencerId)
+        .maybeSingle();
+      if (error && isMissingColumnError(error)) {
+        overrideColumnReady = false;
+      } else if (error) {
+        throw error;
+      } else {
+        athlete = data;
+        readOverride = true;
+      }
+    }
+    if (!readOverride) {
+      const { data, error } = await supabase
+        .from('influencers')
+        .select('level_id')
+        .eq('id', influencerId)
+        .maybeSingle();
+      if (error) throw error;
+      athlete = data;
+    }
 
     const ladder = await this.getLadder();
     const current = athlete?.level_id ? ladder.find(l => l.id === athlete.level_id) || null : null;
     const next = current ? ladder.find(l => l.ordinal === current.ordinal + 1) || null : null;
     const top = ladder.length ? ladder[ladder.length - 1] : null;
 
-    const rate = this.pctOf(current) ?? fallback ?? await this.getDefaultRate();
+    const overridePct = this.overrideOf(athlete);
+    const levelPct = this.pctOf(current);
+    const rate = overridePct ?? levelPct ?? fallback ?? await this.getDefaultRate();
+    // A pinned rate sits outside the ladder, so rungs that pay less than the pin
+    // are not a raise — only name a rung that actually pays more.
     const raise = current
-      ? ladder.find(l => l.ordinal > current.ordinal && this.pctOf(l) != null && this.pctOf(l) !== rate) || null
+      ? ladder.find(l => {
+          const pct = this.pctOf(l);
+          if (l.ordinal <= current.ordinal || pct === null) return false;
+          return overridePct !== null ? pct > rate : pct !== rate;
+        }) || null
       : null;
 
     return {
       rate,
+      override_pct: overridePct,
+      level_pct: levelPct,
+      is_override: overridePct !== null,
       level_id: current?.id ?? null,
       level_name: current?.display_name ?? null,
       level_display_number: current?.display_number ?? null,
@@ -160,6 +268,72 @@ const CommissionService = {
 
     this.invalidate();
     return written;
+  },
+
+  /**
+   * Admin write: pin one athlete's per-order commission %, or clear the pin so
+   * they follow the ladder again.
+   *
+   * Only future orders move — an order already attributed keeps the rate frozen
+   * on its row, same as a ladder edit.
+   *
+   * @param {number|string} influencerId
+   * @param {number|string|null} pct — blank, null or 'clear' removes the override
+   * @param {{note?: string}} options — internal reason, shown in the console only
+   */
+  async setAthleteRate(influencerId, pct, { note = null } = {}) {
+    const id = parseInt(influencerId);
+    if (!id) throw new Error('A valid athlete id is required');
+
+    const clear = pct === null || pct === undefined || pct === '' || String(pct).toLowerCase() === 'clear';
+    let value = null;
+    if (!clear) {
+      value = toPct(pct);
+      if (value === null) throw new Error('Enter a commission percentage, or clear the override');
+      if (value < 0 || value > MAX_RATE) throw new Error(`Commission must be between 0 and ${MAX_RATE}%`);
+      value = Math.round(value * 100) / 100;
+    }
+
+    const { data: athlete, error: readError } = await supabase
+      .from('influencers')
+      .select('id, name, level_id')
+      .eq('id', id)
+      .maybeSingle();
+    if (readError) throw readError;
+    if (!athlete) throw new Error('Athlete not found');
+
+    const row = {
+      commission_pct_override: value,
+      commission_pct_note: note ? String(note).slice(0, 300) : null,
+      commission_pct_updated_at: new Date().toISOString()
+    };
+
+    const { data, error } = await supabase
+      .from('influencers')
+      .update(row)
+      .eq('id', id)
+      .select('id, name, level_id, commission_pct_override, commission_pct_note, commission_pct_updated_at')
+      .single();
+
+    if (error) {
+      if (isMissingColumnError(error)) {
+        overrideColumnReady = false;
+        throw new Error(MISSING_OVERRIDE);
+      }
+      throw error;
+    }
+
+    overrideColumnReady = true;
+    const ladder = await this.getLadder();
+    const levelPct = this.pctOf(ladder.find(l => l.id === athlete.level_id) || null);
+
+    return {
+      athlete: data,
+      override_pct: toPct(data.commission_pct_override),
+      level_pct: levelPct,
+      effective_pct: toPct(data.commission_pct_override) ?? levelPct ?? await this.getDefaultRate(),
+      follows_ladder: toPct(data.commission_pct_override) === null
+    };
   }
 };
 

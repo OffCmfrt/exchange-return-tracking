@@ -1190,6 +1190,9 @@ function renderClimb(){
   const cm=c.commission||null;
   // Rate formatting: whole percentages stay whole, halves keep one decimal.
   const pctTxt=v=>v==null?'\u2014':`${Math.round(Number(v)*100)/100}%`;
+  // An admin can pin a rate on this account. While it is pinned the ladder does
+  // not decide pay, so the band must stop promising a raise from climbing.
+  const pinned=!!(cm&&cm.is_override);
   // A rung keeps the rate of the anchor below it, so the next raise can be several
   // levels away — point at the rung that actually pays more, not the next rung.
   const raisePct=cm?(cm.next_change_pct??cm.next_pct):null;
@@ -1242,15 +1245,15 @@ function renderClimb(){
       <div class="clp-hero-foot"><span>${xpPct}% to ${nxt?esc(nxt.display_name):'the top'}</span><span>${gate.trim()}</span></div>
     </section>
     ${cm?`<section class="clp-pay">
-      <div class="clp-pay-head"><span class="clp-kick">Commission on every order</span><span class="clp-pay-flag">Climb = earn more</span></div>
+      <div class="clp-pay-head"><span class="clp-kick">Commission on every order</span><span class="clp-pay-flag">${pinned?'Personal rate':'Climb = earn more'}</span></div>
       <div class="clp-pay-grid">
-        <div class="clp-pay-cell now"><s>You earn now</s><b>${pctTxt(cm.current_pct)}</b><em>${esc(cm.current_level_name||'current level')}</em></div>
-        <div class="clp-pay-cell next"><s>${raisePct==null?'You are at the top':'Next raise'}</s><b>${pctTxt(raisePct==null?cm.current_pct:raisePct)}</b><em>${esc(raisePct==null?'highest rate':(raiseName||'locked'))}</em>${rateGap>0?`<i>+${rateGap} pts per order</i>`:''}</div>
-        <div class="clp-pay-cell top">${raisePct!=null&&raisePct===cm.top_pct&&toTop>0
+        <div class="clp-pay-cell now"><s>You earn now</s><b>${pctTxt(cm.current_pct)}</b><em>${pinned?'set on your account':esc(cm.current_level_name||'current level')}</em></div>
+        <div class="clp-pay-cell next"><s>${pinned?'If the pin lifts':(raisePct==null?'You are at the top':'Next raise')}</s><b>${pctTxt(pinned?cm.level_pct:(raisePct==null?cm.current_pct:raisePct))}</b><em>${esc(pinned?(cm.current_level_name||'their level'):(raisePct==null?'highest rate':(raiseName||'locked')))}</em>${(!pinned&&rateGap>0)?`<i>+${rateGap} pts per order</i>`:''}</div>
+        <div class="clp-pay-cell top">${!pinned&&raisePct!=null&&raisePct===cm.top_pct&&toTop>0
           ?`<s>To the top</s><b>${toTop}</b><em>${toTop===1?'promotion':'promotions'}</em>`
-          :`<s>Top of the ladder</s><b>${pctTxt(cm.top_pct)}</b><em>${esc(cm.top_level_name||'Zero Comfort')}</em>${rateGapTop>0?`<i>+${rateGapTop} pts per order</i>`:''}`}</div>
+          :`<s>Top of the ladder</s><b>${pctTxt(cm.top_pct)}</b><em>${esc(cm.top_level_name||'Zero Comfort')}</em>${(!pinned&&rateGapTop>0)?`<i>+${rateGapTop} pts per order</i>`:''}`}</div>
       </div>
-      <p class="clp-pay-note"><b>Your commission is set by your level.</b>${rateGap>0?` The climb to ${esc(raiseName||'the next raise')} is worth ${rupees(10000*rateGap/100)} extra on every \u20B910,000 of orders.`:' It updates the moment your level changes.'}</p>
+      <p class="clp-pay-note"><b>${pinned?'Your rate is set on your account.':'Your commission is set by your level.'}</b>${pinned?` You earn ${pctTxt(cm.current_pct)} on every order on any rung &mdash; the ladder at ${esc(cm.current_level_name||'your level')} pays ${pctTxt(cm.level_pct)}.`:rateGap>0?` The climb to ${esc(raiseName||'the next raise')} is worth ${rupees(10000*rateGap/100)} extra on every \u20B910,000 of orders.`:' It updates the moment your level changes.'}</p>
     </section>`:''}
 
     <section class="clp-journey">
@@ -1997,7 +2000,7 @@ function renderLog(){
   let html=`<div class="comm-hero">
     <div class="cm-top"><span class="cm-label">Total commission earned</span><span class="cm-live"><i></i>Live</span></div>
     <div class="cm-earned">${logFmt(s.total_commission)}</div>
-    <div class="cm-sub">${s.total_orders||0} orders &middot; ${logFmt(s.total_revenue)} attributed &middot; ${rate}% on net${s.next_change_rate?` &middot; ${s.next_change_rate}% at ${esc(s.next_change_level_name||'the next raise')}`:''}</div>
+    <div class="cm-sub">${s.total_orders||0} orders &middot; ${logFmt(s.total_revenue)} attributed &middot; ${rate}% on net${s.is_override?' &middot; personal rate':(s.next_change_rate?` &middot; ${s.next_change_rate}% at ${esc(s.next_change_level_name||'the next raise')}`:'')}</div>
     <dl class="cm-stats four">
       <div><dt>Earned</dt><dd>${logFmt(s.earned)}</dd></div>
       <div><dt>Pending</dt><dd>${logFmt(s.pending)}</dd></div>

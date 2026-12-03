@@ -1218,13 +1218,23 @@ const GamificationService = {
     // ── Commission ladder: what every rung pays, so the climb has a price ──
     // A level keeps the rate of the anchor below it, so the next *raise* can sit
     // two or three rungs up; next_change_pct names the rung that pays more.
+    // An operator can also pin a rate on this one athlete, which wins over the
+    // ladder and is reported alongside it so the band can say so honestly.
     const topLevel = ladder.length ? ladder[ladder.length - 1] : null;
-    const currentPct = CommissionService.pctOf(current);
+    const overridePct = await CommissionService.getOverride(influencerId);
+    const levelPct = CommissionService.pctOf(current);
+    const currentPct = overridePct ?? levelPct;
     const raise = current
-      ? ladder.find(l => l.ordinal > current.ordinal && l.commission_pct != null && l.commission_pct !== currentPct) || null
+      ? ladder.find(l => {
+          if (l.ordinal <= current.ordinal || l.commission_pct == null) return false;
+          return overridePct !== null ? l.commission_pct > currentPct : l.commission_pct !== currentPct;
+        }) || null
       : null;
     const commission = {
       current_pct: currentPct,
+      level_pct: levelPct,
+      override_pct: overridePct,
+      is_override: overridePct !== null,
       current_level_name: current?.display_name || null,
       next_pct: CommissionService.pctOf(next),
       next_level_name: next?.display_name || null,

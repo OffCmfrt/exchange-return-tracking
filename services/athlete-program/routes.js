@@ -304,15 +304,25 @@ module.exports = function mountAthleteRoutes(app) {
         levels.forEach(l => levelsMap[l.id] = l);
       }
       const defaultRate = await CommissionService.getDefaultRate();
+      // An operator can pin a rate on one athlete; that pin wins over the ladder.
+      const overrides = await CommissionService.getOverridesFor((data || []).map(a => a.id));
 
-      const enriched = (data || []).map(a => ({
-        ...a,
-        level: levelsMap[a.level_id] || null,
-        level_name: levelsMap[a.level_id]?.display_name || 'Unranked',
-        level_ordinal: levelsMap[a.level_id]?.ordinal || 0,
-        level_dial: levelsMap[a.level_id]?.dial_segments_lit || 0,
-        level_commission_pct: CommissionService.pctOf(levelsMap[a.level_id]) ?? defaultRate
-      }));
+      const enriched = (data || []).map(a => {
+        const levelPct = CommissionService.pctOf(levelsMap[a.level_id]) ?? defaultRate;
+        const pinned = overrides[a.id]?.commission_pct ?? null;
+        return {
+          ...a,
+          level: levelsMap[a.level_id] || null,
+          level_name: levelsMap[a.level_id]?.display_name || 'Unranked',
+          level_ordinal: levelsMap[a.level_id]?.ordinal || 0,
+          level_dial: levelsMap[a.level_id]?.dial_segments_lit || 0,
+          level_commission_pct: levelPct,
+          commission_pct_override: pinned,
+          commission_override_note: overrides[a.id]?.note ?? null,
+          commission_override_updated_at: overrides[a.id]?.updated_at ?? null,
+          commission_pct: pinned ?? levelPct
+        };
+      });
 
       res.json({ success: true, data: enriched });
     } catch (err) { res.status(500).json({ error: err.message }); }
@@ -936,6 +946,31 @@ module.exports = function mountAthleteRoutes(app) {
     } catch (err) { res.status(400).json({ error: err.message }); }
   });
 
+  // ── Per-Athlete Commission Override ──
+  // Pins one athlete's per-order commission % above or below the ladder — the
+  // deal an operator strikes for a single athlete. Orders already attributed keep
+  // the rate frozen on their row; this only changes what orders pay from now on.
+  app.post('/api/athlete-admin/athletes/:id/commission', authAdmin, async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { commission_pct, reason } = req.body || {};
+      // Explicit: send null (or "clear") to drop the pin. A missing key is a bug
+      // in the caller, not a request to change the athlete's pay.
+      if (commission_pct === undefined) {
+        const err = new Error('commission_pct is required — send null to clear the override');
+        err.status = 400;
+        throw err;
+      }
+      const result = await CommissionService.setAthleteRate(id, commission_pct, { note: reason });
+
+      console.log(`[AthleteAdmin] Athlete ${result.athlete.id} commission ${result.follows_ladder ? 'cleared to ladder rate' : 'pinned at ' + result.override_pct + '%'}`);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      const missingColumn = /commission_pct_override is missing/.test(err.message || '');
+      res.status(missingColumn ? 503 : (err.status || 400)).json({ error: err.message });
+    }
+  });
+
   // ── Ledger ──
   app.get('/api/athlete-admin/ledger/:influencerId', authAdmin, async (req, res) => {
     try {
@@ -1386,6 +1421,11 @@ module.exports = function mountAthleteRoutes(app) {
         .eq('is_cancelled', false)
         .gte('placed_at', monthStart);
 
+      // A pinned rate wins over the level's rate, so the portal can state the
+      // rate this athlete's orders actually pay.
+      const overridePct = await CommissionService.getOverride(influencerId);
+      const levelPct = CommissionService.pctOf(level);
+
       // WHITELIST fields per spec §09 — only expose safe fields
       res.json({ success: true, data: {
         id: athlete.id,
@@ -1422,7 +1462,9 @@ module.exports = function mountAthleteRoutes(app) {
           days_in_level: daysInLevel
         } : null,
         days_in_level: daysInLevel,
-        commission_rate: CommissionService.pctOf(level) ?? await CommissionService.getDefaultRate(),
+        commission_rate: overridePct ?? levelPct ?? await CommissionService.getDefaultRate(),
+        commission_level_rate: levelPct,
+        commission_is_override: overridePct !== null,
         discount_code: discountCode,
         month_orders: monthOrders || 0
       }});
@@ -2104,9 +2146,10 @@ module.exports = function mountAthleteRoutes(app) {
       const { influencerId, scope } = req.athleteScope;
       if (scope !== 'PROGRESS') return res.status(403).json({ error: 'Wrong scope' });
 
-      // Commission is a property of the athlete's comfort level: the same rate
-      // applies to every order, and the next/top rungs are returned so the Log
-      // panel can say what the next promotion is worth.
+      // Commission is the athlete's pinned rate if they have one, otherwise the
+      // rate of their comfort level: the same rate applies to every order, and
+      // the next/top rungs are returned so the Log panel can say what the next
+      // promotion is worth.
       const rates = await CommissionService.getForAthlete(influencerId);
       const COMMISSION_RATE = rates.rate;
 
@@ -2136,6 +2179,9 @@ module.exports = function mountAthleteRoutes(app) {
         paid: effectiveOrders.filter(o => o.effective_status === 'PAID').reduce((s, o) => s + o.commission_7pct, 0),
         reversed: effectiveOrders.filter(o => o.effective_status === 'REVERSED').reduce((s, o) => s + o.commission_7pct, 0),
         commission_rate: COMMISSION_RATE,
+        commission_level_rate: rates.level_pct,
+        commission_override_rate: rates.override_pct,
+        is_override: rates.is_override,
         level_name: rates.level_name,
         next_rate: rates.next_rate,
         next_level_name: rates.next_level_name,

@@ -580,7 +580,7 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
         </div>
         <div class="ah-table-wrap">
           <table class="ah-table">
-            <thead><tr><th>Athlete</th><th>Level</th><th>XP</th><th>Standing</th><th>Status</th><th>Coins</th><th>Joined</th><th></th></tr></thead>
+            <thead><tr><th>Athlete</th><th>Level</th><th>XP</th><th>Standing</th><th>Status</th><th>Coins</th><th>Commission</th><th>Joined</th><th></th></tr></thead>
             <tbody id="athletesTable"></tbody>
           </table>
         </div>
@@ -922,6 +922,13 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
                 </select>
                 <button class="ah-btn ah-btn-sm" style="margin-top:.5rem;width:100%" onclick="overrideStatus()">Set Status</button>
               </div>
+              <div>
+                <label style="font-size:.6rem;color:var(--muted);display:block;margin-bottom:.35rem">Commission % per order</label>
+                <input type="number" class="ah-input" style="margin:0;padding:.45rem .75rem;font-size:.7rem" id="overrideCommission" min="0" max="60" step="0.5">
+                <div class="muted" style="font-size:.55rem;margin-top:.3rem" id="overrideCommissionHint">—</div>
+                <button class="ah-btn ah-btn-sm" style="margin-top:.5rem;width:100%" onclick="overrideCommission()">Pin Rate</button>
+                <button class="ah-btn ah-btn-sm ah-btn-outline" style="margin-top:.35rem;width:100%" onclick="overrideCommissionClear()">Use Level Rate</button>
+              </div>
             </div>
             <div style="margin-top:1rem;display:flex;gap:.5rem">
               <button class="ah-btn ah-btn-sm ah-btn-outline" onclick="overrideResetStreak()">Reset Streak</button>
@@ -964,7 +971,7 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
             </table>
           </div>
           <div style="margin-top:.85rem">
-            <span style="font-size:.6rem;color:var(--muted)">Blank or out-of-range values block the save. Saved with Save All Changes; new rates apply to orders attributed from then on.</span>
+            <span style="font-size:.6rem;color:var(--muted)">Blank or out-of-range values block the save. Saved with Save All Changes; new rates apply to orders attributed from then on. A single athlete can be pinned to their own rate in <strong>All Athletes</strong> or <strong>Override Controls</strong> — a pin wins over this ladder until it is cleared.</span>
           </div>
         </div>
         <div>
@@ -1367,6 +1374,15 @@ function populateRankFilter() {
 }
 
 // ── ATHLETES ──
+// Effective per-order commission: a pinned rate wins over the comfort level's
+// rate, and the console says which one is in play so nobody reads a ladder rate
+// that the athlete is not actually earning.
+function commissionCell(a) {
+  if (a.commission_pct == null) return '—';
+  if (a.commission_pct_override == null) return `${a.commission_pct}%`;
+  return `${a.commission_pct}%<div class="muted mono" style="font-size:.5rem;margin-top:2px">pinned · ladder ${a.level_commission_pct != null ? a.level_commission_pct + '%' : '—'}</div>`;
+}
+
 function renderAthletes() {
   const search = (document.getElementById('athleteSearch')?.value || '').toLowerCase();
   const filter = document.getElementById('athleteFilter')?.value || '';
@@ -1386,6 +1402,7 @@ function renderAthletes() {
     <td>${standingMini(a.standing_score)}</td>
     <td>${statusBadge(a.athlete_status)}</td>
     <td class="mono">${(a.coin_balance||0).toLocaleString()}</td>
+    <td class="mono">${commissionCell(a)}</td>
     <td class="muted">${a.joined_at ? new Date(a.joined_at).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}) : '—'}</td>
     <td><div style="display:flex;gap:.4rem;justify-content:flex-end"><button class="ah-btn ah-btn-sm ah-btn-outline" onclick="event.stopPropagation();openLevelModal(${a.id})" title="Change Level" style="font-size:.6rem;padding:.2rem .45rem">Lv</button><button class="ah-btn ah-btn-sm ah-btn-outline" onclick="event.stopPropagation();openAthleteDrawer(${a.id})">View</button><button class="ah-btn ah-btn-sm" onclick="event.stopPropagation();openAthletePortal(${a.id})">Portal</button></div></td>
   </tr>`).join('');
@@ -1945,8 +1962,23 @@ function openAthleteDrawer(id) {
       <div class="ah-detail-row"><span class="label">XP Total</span><span class="value">${(a.xp_total||0).toLocaleString()}</span></div>
       <div class="ah-detail-row"><span class="label">Standing</span><span class="value">${parseFloat(a.standing_score||0).toFixed(1)}</span></div>
       <div class="ah-detail-row"><span class="label">Coin Balance</span><span class="value">${(a.coin_balance||0).toLocaleString()}</span></div>
-      <div class="ah-detail-row"><span class="label">Commission</span><span class="value">${a.level_commission_pct != null ? a.level_commission_pct + '% per order' : '—'}</span></div>
+      <div class="ah-detail-row"><span class="label">Commission</span><span class="value">${a.commission_pct != null ? a.commission_pct + '% per order' + (a.commission_pct_override != null ? ' (pinned)' : '') : '—'}</span></div>
       <div class="ah-detail-row"><span class="label">Level Since</span><span class="value">${a.level_since ? new Date(a.level_since).toLocaleDateString('en-IN') : '—'}</span></div>
+    </div>
+    <div class="ah-drawer-section">
+      <h4>Commission Override</h4>
+      <div style="font-size:.7rem;color:var(--muted);margin-bottom:.75rem;line-height:1.5">
+        ${a.commission_pct_override != null
+          ? `Pinned at <strong style="color:var(--text)">${a.commission_pct_override}%</strong> per order — this wins over the ladder, which pays ${a.level_commission_pct != null ? a.level_commission_pct + '%' : '—'} at ${esc(a.level_name || 'their level')}.${a.commission_override_note ? `<br>Note: ${esc(a.commission_override_note)}` : ''}${a.commission_override_updated_at ? `<br>Set ${new Date(a.commission_override_updated_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`
+          : `Earning the ladder rate: <strong style="color:var(--text)">${a.level_commission_pct != null ? a.level_commission_pct + '%' : '—'}</strong> at ${esc(a.level_name || 'their level')}. Pin a rate to pay this athlete differently on every order.`}
+        <br>Orders already attributed keep the rate frozen on their own row.
+      </div>
+      <div style="display:flex;gap:.5rem">
+        <input class="ah-input" id="commSet-${a.id}" type="number" min="0" max="60" step="0.5" placeholder="${a.level_commission_pct != null ? a.level_commission_pct : ''}" value="${a.commission_pct_override != null ? a.commission_pct_override : ''}" style="font-size:.7rem;margin:0;flex:1">
+        <button class="ah-btn ah-btn-sm" onclick="pinAthleteCommission(${a.id})">Pin</button>
+        ${a.commission_pct_override != null ? `<button class="ah-btn ah-btn-sm ah-btn-outline" onclick="clearAthleteCommission(${a.id})">Use ladder</button>` : ''}
+      </div>
+      <input class="ah-input" id="commNote-${a.id}" type="text" placeholder="Reason (optional, internal)" style="font-size:.7rem;margin-top:.5rem">
     </div>
     <div class="ah-drawer-section">
       <h4>Portal</h4>
@@ -3075,11 +3107,26 @@ function searchAthleteForOverride() {
   }
   
   selectedOverrideAthlete = found;
+  fillOverridePanel(found);
+}
+
+// Populates the panel from a loaded athlete row. Called on search and again
+// after a commission write so the two surfaces never show a stale rate.
+function fillOverridePanel(found) {
   document.getElementById('overridePanel').style.display = 'block';
   document.getElementById('overrideAthleteName').textContent = found.name + ' (' + (found.athlete_no || 'ID: ' + found.id) + ')';
   document.getElementById('overrideXP').value = found.xp_total || 0;
   document.getElementById('overrideCoins').value = found.coin_balance || 0;
   document.getElementById('overrideStatus').value = found.athlete_status || 'ACTIVE';
+
+  const pinned = found.commission_pct_override;
+  const ladderPct = found.level_commission_pct;
+  const commInput = document.getElementById('overrideCommission');
+  if (commInput) commInput.value = pinned != null ? pinned : (ladderPct != null ? ladderPct : '');
+  const hint = document.getElementById('overrideCommissionHint');
+  if (hint) hint.textContent = pinned != null
+    ? 'Pinned · ladder pays ' + (ladderPct != null ? ladderPct + '%' : '—')
+    : 'From the ladder · ' + (found.level_name || 'no level');
 }
 
 async function overrideXP() {
@@ -3151,6 +3198,77 @@ async function overrideStatus() {
       showToast(data.error || 'Failed', 'error');
     }
   } catch (err) { showToast('Network error', 'error'); }
+}
+
+// ── Per-athlete commission ──
+// One endpoint behind two surfaces (this panel and the athlete drawer). The pin
+// wins over the comfort-level ladder for every order attributed from now on;
+// orders already placed keep the rate frozen on their own row.
+async function postAthleteCommission(id, pct, reason) {
+  try {
+    const res = await fetch(API + '/athletes/' + id + '/commission', {
+      method: 'POST',
+      headers: { ...ah(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ commission_pct: pct, reason: reason || null })
+    });
+    const data = await res.json();
+    if (!data.success) { showToast(data.error || 'Failed', 'error'); return; }
+
+    showToast(pct === null ? 'Athlete follows the level rate' : 'Pinned at ' + pct + '% per order', 'success');
+    await refreshData();
+    const fresh = athletes.find(x => x.id === id);
+    if (fresh && selectedOverrideAthlete && selectedOverrideAthlete.id === id) {
+      selectedOverrideAthlete = fresh;
+      fillOverridePanel(fresh);
+    }
+    if (fresh && document.getElementById('drawer')?.classList.contains('active')) openAthleteDrawer(id);
+  } catch (err) { showToast('Network error', 'error'); }
+}
+
+function readCommissionInput(value) {
+  const raw = String(value || '').trim();
+  const pct = Number(raw);
+  if (raw === '' || !Number.isFinite(pct) || pct < 0 || pct > 60) return null;
+  return pct;
+}
+
+async function pinAthleteCommission(id) {
+  const a = athletes.find(x => x.id === id);
+  const input = document.getElementById('commSet-' + id);
+  const note = document.getElementById('commNote-' + id);
+  const pct = readCommissionInput(input && input.value);
+
+  if (pct === null) { showToast('Enter a commission between 0 and 60%', 'error'); return; }
+  if (!confirm('Pin ' + ((a && a.name) || 'this athlete') + ' at ' + pct + '% on every order?\nThe ladder rate no longer applies to new orders.')) return;
+
+  await postAthleteCommission(id, pct, note && note.value);
+}
+
+async function clearAthleteCommission(id) {
+  const a = athletes.find(x => x.id === id);
+  if (!confirm('Remove the pinned rate so ' + ((a && a.name) || 'this athlete') + ' follows their level again?')) return;
+
+  // Clearing the pin clears its note too — the reason no longer applies.
+  await postAthleteCommission(id, null, '');
+}
+
+async function overrideCommission() {
+  if (!selectedOverrideAthlete) return;
+  const input = document.getElementById('overrideCommission');
+  const reason = document.getElementById('overrideReason').value || 'Admin override';
+  const pct = readCommissionInput(input && input.value);
+
+  if (pct === null) { showToast('Enter a commission between 0 and 60%', 'error'); return; }
+  if (!confirm('Pin ' + selectedOverrideAthlete.name + ' at ' + pct + '% per order?')) return;
+
+  await postAthleteCommission(selectedOverrideAthlete.id, pct, reason);
+}
+
+async function overrideCommissionClear() {
+  if (!selectedOverrideAthlete) return;
+  if (!confirm('Let ' + selectedOverrideAthlete.name + ' follow the level ladder again?')) return;
+
+  await postAthleteCommission(selectedOverrideAthlete.id, null, document.getElementById('overrideReason').value || 'Override removed');
 }
 
 async function overrideResetStreak() {
