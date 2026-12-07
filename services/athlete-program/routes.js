@@ -14,7 +14,7 @@ const { hashOperatorPassword, verifyOperatorPassword } = require('../../config/d
 const {
   LedgerService, LevelEngine, TransitionService,
   TokenService, StandingService, AttributionService, PayoutService,
-  GamificationService, CommissionService, DiscountCodeService
+  GamificationService, CommissionService, CommissionRollup, DiscountCodeService
 } = require('./index');
 
 module.exports = function mountAthleteRoutes(app) {
@@ -348,6 +348,9 @@ module.exports = function mountAthleteRoutes(app) {
       if (!level_id) return res.status(400).json({ error: 'level_id is required' });
       if (!reason || !String(reason).trim()) return res.status(400).json({ error: 'reason is required for level overrides' });
       await LevelEngine.override(parseInt(id), level_id, reason, req.adminToken);
+      // A level move is a rate move: refresh the console's "rate today" columns
+      // while the orders already attributed keep the rate frozen on their rows.
+      CommissionRollup.invalidate();
       res.json({ success: true });
     } catch (err) { res.status(err.status || 500).json({ error: err.message }); }
   });
@@ -952,6 +955,9 @@ module.exports = function mountAthleteRoutes(app) {
   app.post('/api/athlete-admin/levels/commission', authAdmin, async (req, res) => {
     try {
       const updated = await CommissionService.setLevelRates(req.body.levels);
+      // Past orders keep their frozen rate; only the cached "today" columns
+      // built on top of the ladder need dropping.
+      CommissionRollup.invalidate();
       res.json({ success: true, data: updated });
     } catch (err) { res.status(400).json({ error: err.message }); }
   });
@@ -972,6 +978,7 @@ module.exports = function mountAthleteRoutes(app) {
         throw err;
       }
       const result = await CommissionService.setAthleteRate(id, commission_pct, { note: reason });
+      CommissionRollup.invalidate();
 
       console.log(`[AthleteAdmin] Athlete ${result.athlete.id} commission ${result.follows_ladder ? 'cleared to ladder rate' : 'pinned at ' + result.override_pct + '%'}`);
       res.json({ success: true, data: result });
@@ -979,6 +986,23 @@ module.exports = function mountAthleteRoutes(app) {
       const missingColumn = /commission_pct_override is missing/.test(err.message || '');
       res.status(missingColumn ? 503 : (err.status || 400)).json({ error: err.message });
     }
+  });
+
+  // ── Commission Rollup (Commissions tab) ──
+  // Every athlete with what they actually earned in one window, bucketed weekly
+  // or monthly, plus the same-length window before it for a trend. Amounts come
+  // from the rate frozen on each order row, so editing a ladder or pinning an
+  // athlete moves forward only and never re-prices a closed month.
+  //
+  // One call returns the whole population (athletes are in the tens, not tens of
+  // thousands) so the console can filter, sort and export without a round-trip
+  // per keystroke. ?period=month|last_month|week|last_week|quarter|year|all|custom
+  // &bucket=weekly|monthly&from=&to=&athlete_id=
+  app.get('/api/athlete-admin/commissions', authAdmin, async (req, res) => {
+    try {
+      const payload = await CommissionRollup.rollup(req.query);
+      res.json({ success: true, data: payload });
+    } catch (err) { res.status(500).json({ error: err.message }); }
   });
 
   // ── Ledger ──
@@ -2151,44 +2175,44 @@ module.exports = function mountAthleteRoutes(app) {
   });
 
   // ── Commissions ──
+  // Every figure here comes from the rate frozen on the order's own row, so a
+  // promotion or a pinned rate changes tomorrow's orders and never yesterday's.
+  // commission_rate in the payload is today's rate (for "what do I earn now"),
+  // blended_rate is what the money in the window was actually struck at.
   app.get('/api/athlete/:token/commissions', authAthlete, async (req, res) => {
     try {
       const { influencerId, scope } = req.athleteScope;
       if (scope !== 'PROGRESS') return res.status(403).json({ error: 'Wrong scope' });
 
-      // Commission is the athlete's pinned rate if they have one, otherwise the
-      // rate of their comfort level: the same rate applies to every order, and
-      // the next/top rungs are returned so the Log panel can say what the next
-      // promotion is worth.
       const rates = await CommissionService.getForAthlete(influencerId);
-      const COMMISSION_RATE = rates.rate;
 
-      const { data: orders, error } = await supabase
-        .from('attributed_orders')
-        .select('commission_amount, commission_status, placed_at, net_value, code_used, customer_name, shopify_order_id, is_cancelled, refunded_amount')
-        .eq('influencer_id', influencerId)
-        .order('placed_at', { ascending: false });
-      if (error) throw error;
+      const orders = await CommissionRollup.fetchOrders(null, { influencerId, useCache: false });
+      const totals = CommissionRollup.summarise(orders, { bucket: 'monthly', currentRate: rates.rate });
 
-      // Calculate commission at the athlete's level rate on each order's net_value
-      const effectiveOrders = (orders || []).map(o => {
-        const netVal = parseFloat(o.net_value) || 0;
-        const commission = Math.round(netVal * COMMISSION_RATE / 100 * 100) / 100;
-        const isCancelled = o.is_cancelled || false;
-        const status = isCancelled ? 'REVERSED' : (o.commission_status || 'PENDING');
-        return { ...o, net_value: netVal, commission_7pct: commission, effective_status: status };
-      });
+      // Coupon codes per month — one athlete holds one code, so this reads as
+      // "N orders on YOUR code" rather than a list of aliases.
+      const codesByMonth = {};
+      for (const o of orders) {
+        const key = CommissionRollup.monthKey(o.placed_at);
+        if (!key) continue;
+        if (!codesByMonth[key]) codesByMonth[key] = {};
+        const code = o.code_used || 'DIRECT';
+        codesByMonth[key][code] = (codesByMonth[key][code] || 0) + 1;
+      }
 
-      // Summary
       const summary = {
-        total_orders: effectiveOrders.length,
-        total_revenue: effectiveOrders.reduce((s, o) => s + o.net_value, 0),
-        total_commission: effectiveOrders.reduce((s, o) => s + o.commission_7pct, 0),
-        earned: effectiveOrders.filter(o => o.effective_status === 'EARNED').reduce((s, o) => s + o.commission_7pct, 0),
-        pending: effectiveOrders.filter(o => o.effective_status === 'PENDING').reduce((s, o) => s + o.commission_7pct, 0),
-        paid: effectiveOrders.filter(o => o.effective_status === 'PAID').reduce((s, o) => s + o.commission_7pct, 0),
-        reversed: effectiveOrders.filter(o => o.effective_status === 'REVERSED').reduce((s, o) => s + o.commission_7pct, 0),
-        commission_rate: COMMISSION_RATE,
+        total_orders: totals.orders,
+        total_revenue: totals.revenue,
+        total_commission: totals.commission,
+        earned: totals.earned,
+        pending: totals.pending,
+        paid: totals.paid,
+        reversed: totals.reversed,
+        commission_rate: rates.rate,
+        blended_rate: totals.blended_rate,
+        // True when every order carried its own frozen rate (the normal case).
+        frozen_only: totals.frozen_only,
+        rate_segments: totals.segments,
         commission_level_rate: rates.level_pct,
         commission_override_rate: rates.override_pct,
         is_override: rates.is_override,
@@ -2201,22 +2225,37 @@ module.exports = function mountAthleteRoutes(app) {
         top_level_name: rates.top_level_name
       };
 
-      // Monthly breakdown
-      const monthlyMap = {};
-      for (const o of effectiveOrders) {
-        const d = new Date(o.placed_at);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        if (!monthlyMap[key]) monthlyMap[key] = { month: key, orders: 0, revenue: 0, commission: 0, earned: 0, pending: 0, paid: 0, reversed: 0, codes: {} };
-        monthlyMap[key].orders++;
-        monthlyMap[key].revenue += o.net_value;
-        monthlyMap[key].commission += o.commission_7pct;
-        // Track coupon codes used this month
-        const code = o.code_used || 'DIRECT';
-        monthlyMap[key].codes[code] = (monthlyMap[key].codes[code] || 0) + 1;
-        const status = o.effective_status.toLowerCase();
-        if (monthlyMap[key][status] !== undefined) monthlyMap[key][status] += o.commission_7pct;
+      const monthly = totals.bucket_list
+        .map(m => ({
+          month: m.bucket,
+          orders: m.orders,
+          revenue: m.revenue,
+          commission: m.commission,
+          earned: m.earned,
+          pending: m.pending,
+          paid: m.paid,
+          reversed: m.reversed,
+          codes: codesByMonth[m.bucket] || {},
+          rates: []
+        }))
+        .sort((a, b) => b.month.localeCompare(a.month));
+
+      // Rate segments per month, so a month that spans a raise says so instead
+      // of implying one rate paid it all.
+      for (const o of orders) {
+        const key = CommissionRollup.monthKey(o.placed_at);
+        const row = monthly.find(m => m.month === key);
+        const eff = CommissionService.effectiveOf(o, { currentRate: rates.rate });
+        if (row) row.rates.push(eff.rate);
       }
-      const monthly = Object.values(monthlyMap).sort((a, b) => b.month.localeCompare(a.month));
+      monthly.forEach(m => {
+        const counts = {};
+        m.rates.forEach(r => { counts[r] = (counts[r] || 0) + 1; });
+        m.rates = Object.entries(counts)
+          .map(([rate, count]) => ({ rate: parseFloat(rate), orders: count }))
+          .sort((a, b) => b.orders - a.orders);
+        m.rate = m.rates.length ? m.rates[0].rate : null;
+      });
 
       res.json({ success: true, data: { summary, monthly } });
     } catch (err) { res.status(500).json({ error: err.message }); }

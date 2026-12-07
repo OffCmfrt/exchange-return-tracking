@@ -14,7 +14,9 @@
 //
 // The rate an order was placed at is frozen on attributed_orders.commission_rate
 // and is never recalculated (domain spec §06: commission is frozen at order
-// time), so raising a rate only ever affects future orders.
+// time), so raising a rate only ever affects future orders. Anything that shows
+// history — the portal Log tab, the admin Commissions tab — must read it back
+// through effectiveOf() instead of multiplying net_value by today's rate.
 // ============================================================================
 
 const supabase = require('../../config/supabase');
@@ -43,6 +45,10 @@ function toPct(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+function round2(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
 const CommissionService = {
   FALLBACK_RATE,
 
@@ -56,6 +62,42 @@ const CommissionService = {
   /** An athlete row's own pinned rate, or null when they follow the ladder. */
   overrideOf(athlete) {
     return athlete ? toPct(athlete.commission_pct_override) : null;
+  },
+
+  /**
+   * What ONE order paid, from the values frozen on its own row.
+   *
+   * This is the only honest way to show history: an order placed at 7 % still
+   * earns 7 % the day after the athlete is promoted to 10 %. PayoutService pays
+   * attributed_orders.commission_amount, so every read that disagrees with this
+   * helper is a number nobody can be paid against.
+   *
+   * Order of preference:
+   *   1. commission_rate + commission_amount as stored (the normal case)
+   *   2. rate derived back out of the stored amount (rows written without a rate)
+   *   3. the caller's current rate, flagged as 'CURRENT' — used only for a row
+   *      that carries neither rate nor amount, so nothing is hidden as zero.
+   *
+   * @param {object} order — needs net_value and may carry commission_rate/commission_amount
+   * @param {{currentRate?: number|null}} options — today's rate, for the last resort
+   * @returns {{rate: number, amount: number, source: 'FROZEN'|'DERIVED'|'CURRENT'}}
+   */
+  effectiveOf(order, { currentRate = null } = {}) {
+    const net = parseFloat(order && order.net_value) || 0;
+    const storedRate = toPct(order && order.commission_rate);
+    const storedAmount = toPct(order && order.commission_amount);
+
+    if (storedRate !== null && storedRate > 0) {
+      const amount = storedAmount !== null && storedAmount > 0
+        ? round2(storedAmount)
+        : round2(net * storedRate / 100);
+      return { rate: storedRate, amount, source: 'FROZEN' };
+    }
+    if (storedAmount !== null && storedAmount > 0 && net > 0) {
+      return { rate: round2(storedAmount / net * 100), amount: round2(storedAmount), source: 'DERIVED' };
+    }
+    const rate = toPct(currentRate) ?? 0;
+    return { rate, amount: round2(net * rate / 100), source: 'CURRENT' };
   },
 
   /** Drop the cached ladder — call after an admin edit so athletes see it immediately. */

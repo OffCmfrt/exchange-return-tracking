@@ -349,7 +349,10 @@ function renderAvEarnings(){
   const fmt=v=>'\u20B9'+Number(v||0).toLocaleString('en-IN');
   const rate=s.commission_rate||7;
   const last3=monthly.slice(0,3);
-  $('avBody').innerHTML=`<div class="kick">This month earnings</div><div class="money"><div class="mr"><span>Attributed net</span><b>${fmt(s.total_revenue)}</b></div><div class="mr"><span>Commission at ${rate}%</span><b>${fmt(s.total_commission)}</b></div><div class="mr"><span>Less self-purchase</span><b>−${fmt(0)}</b></div><div class="mr"><span>Less refunds</span><b>−${fmt(s.reversed||0)}</b></div><div class="mr tot"><span>Earned so far</span><b>${fmt(s.earned)}</b></div></div><div class="rowx" style="font-family:var(--m);font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);flex:none"><span>Pending ${fmt(s.pending)}</span><span>${s.paid?fmt(s.paid)+' paid':''}</span></div>${last3.length?`<div class="rule"></div><div class="kick">Last months</div><div>${last3.map(m=>`<div class="shiprow"><div><b>${m.month}</b><em>${m.orders} orders · ${fmt(m.revenue)} revenue</em></div><span style="font-family:var(--m);font-size:12px;font-weight:700">${fmt(m.commission)}</span></div>`).join('')}</div>`:''}`;
+  // "at 7%" would be a lie the month a promotion lands: the figure is the sum of
+  // each order's own frozen rate, so it only reads as one rate when it is one.
+  const single=Math.abs(Number(s.blended_rate??rate)-rate)<=0.004;
+  $('avBody').innerHTML=`<div class="kick">This month earnings</div><div class="money"><div class="mr"><span>Attributed net</span><b>${fmt(s.total_revenue)}</b></div><div class="mr"><span>${single?`Commission at ${rate}%`:`Commission earned \u00B7 ${rateTxt(s.blended_rate)} blended`}</span><b>${fmt(s.total_commission)}</b></div><div class="mr"><span>Less self-purchase</span><b>−${fmt(0)}</b></div><div class="mr"><span>Less refunds</span><b>−${fmt(s.reversed||0)}</b></div><div class="mr tot"><span>Earned so far</span><b>${fmt(s.earned)}</b></div></div><div class="rowx" style="font-family:var(--m);font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);flex:none"><span>Pending ${fmt(s.pending)}</span><span>${s.paid?fmt(s.paid)+' paid':''}</span></div>${last3.length?`<div class="rule"></div><div class="kick">Last months</div><div>${last3.map(m=>`<div class="shiprow"><div><b>${m.month}</b><em>${m.orders} orders · ${fmt(m.revenue)} revenue${(m.rates||[]).length>1?` · ${m.rates.map(x=>rateTxt(x.rate)).join('/')}`:''}</em></div><span style="font-family:var(--m);font-size:12px;font-weight:700">${fmt(m.commission)}</span></div>`).join('')}</div>`:''}`;
 }
 
 function renderAvShipments(){
@@ -612,7 +615,8 @@ function sbRenderEarnings(){
   const fmt=v=>'\u20B9'+Number(v||0).toLocaleString('en-IN');
   const rate=s.commission_rate||7;
   const last3=monthly.slice(0,3);
-  $('sbSubBody').innerHTML=`<div class="sb-kick">This month</div><div class="sb-row"><span>Attributed net</span><b>${fmt(s.total_revenue)}</b></div><div class="sb-row"><span>Commission at ${rate}%</span><b>${fmt(s.total_commission)}</b></div><div class="sb-row"><span>Less refunds</span><b>\u2212${fmt(s.reversed||0)}</b></div><div class="sb-row" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px"><span>Earned so far</span><b style="font-size:14px">${fmt(s.earned)}</b></div><div class="sb-note" style="margin-top:10px">Pending: ${fmt(s.pending)}${s.paid?' · Paid: '+fmt(s.paid):''}</div>${last3.length?`<div class="sb-kick" style="margin-top:14px">Last months</div>${last3.map(m=>`<div class="sb-shiprow"><div><b>${m.month}</b><em>${m.orders} orders · ${fmt(m.revenue)} revenue</em></div><span style="font-family:var(--m);font-size:11px;font-weight:700">${fmt(m.commission)}</span></div>`).join('')}`:''}`;
+  const single=Math.abs(Number(s.blended_rate??rate)-rate)<=0.004;
+  $('sbSubBody').innerHTML=`<div class="sb-kick">This month</div><div class="sb-row"><span>Attributed net</span><b>${fmt(s.total_revenue)}</b></div><div class="sb-row"><span>${single?`Commission at ${rate}%`:`Commission earned \u00B7 ${rateTxt(s.blended_rate)} blended`}</span><b>${fmt(s.total_commission)}</b></div><div class="sb-row"><span>Less refunds</span><b>\u2212${fmt(s.reversed||0)}</b></div><div class="sb-row" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px"><span>Earned so far</span><b style="font-size:14px">${fmt(s.earned)}</b></div><div class="sb-note" style="margin-top:10px">Pending: ${fmt(s.pending)}${s.paid?' · Paid: '+fmt(s.paid):''}</div>${last3.length?`<div class="sb-kick" style="margin-top:14px">Last months</div>${last3.map(m=>`<div class="sb-shiprow"><div><b>${m.month}</b><em>${m.orders} orders · ${fmt(m.revenue)} revenue${(m.rates||[]).length>1?` · ${m.rates.map(x=>rateTxt(x.rate)).join('/')}`:''}</em></div><span style="font-family:var(--m);font-size:11px;font-weight:700">${fmt(m.commission)}</span></div>`).join('')}`:''}`;
 }
 function sbRenderShipments(){
   const orders=S.orders||[];
@@ -1894,34 +1898,82 @@ function logPager(ns,page,pages,total,per,noun){
   </div>`;
 }
 
+// ── What one order actually paid ──
+// Mirrors CommissionService.effectiveOf on the server. attributed_orders carries
+// the rate and amount frozen on the row the day the order landed, so history must
+// be read off the row and never re-multiplied by today's rate: an athlete promoted
+// from 7% to 10% is still owed 7% for the orders placed before the promotion.
+function effOf(o,currentRate){
+  const net=parseFloat(o&&o.net_value)||0;
+  const storedRate=parseFloat(o&&o.commission_rate);
+  const storedAmt=parseFloat(o&&o.commission_amount);
+  const rd=v=>Math.round(v*100)/100;
+  if(Number.isFinite(storedRate)&&storedRate>0){
+    return {rate:storedRate,amount:Number.isFinite(storedAmt)&&storedAmt>0?rd(storedAmt):rd(net*storedRate/100),frozen:true};
+  }
+  if(Number.isFinite(storedAmt)&&storedAmt>0&&net>0){
+    return {rate:rd(storedAmt/net*100),amount:rd(storedAmt),frozen:true};
+  }
+  const cr=parseFloat(currentRate)||0;
+  return {rate:cr,amount:rd(net*cr/100),frozen:false};
+}
+const rateTxt=v=>v==null?'\u2014':`${Math.round(Number(v)*100)/100}%`;
+// Spans the rates a list was priced at, so copy can say "7–10%" instead of
+// printing one number that fits none of the rows.
+function rateSpan(orders,currentRate){
+  const set=new Set();
+  orders.forEach(o=>{const e=effOf(o,currentRate);set.add(Math.round(e.rate*100)/100)});
+  const rates=[...set].sort((a,b)=>a-b);
+  return {rates,changed:rates.length>1};
+}
+// The hero line. When blended != today's rate the money was struck across several
+// rates, and saying "7% on net" under a total that is not 7% of it is the exact
+// confusion a promotion creates, so it names both numbers instead.
+function heroRateNote(s,currentRate){
+  const blended=Number(s.blended_rate);
+  if(!Number.isFinite(blended)||Math.abs(blended-currentRate)<=0.004)return `${rateTxt(currentRate)} on net`;
+  const segs=s.rate_segments||[];
+  return `earned at ${rateTxt(blended)} blended \u00B7 you are on ${rateTxt(currentRate)} now${segs.length>1?` (${segs.length} rates)`:''}`;
+}
+
 function monthlyPanel(monthly,rate){
   if(!monthly.length)return '';
+  const seen=new Set();
+  monthly.forEach(m=>(m.rates||[]).forEach(x=>seen.add(Math.round(Number(x.rate)*100)/100)));
   const rows=monthly.map(m=>{
     const id='m-'+m.month,open=LOGUI.monthlyMore.has(id);
     const d=new Date(m.month+'-02T00:00:00');
     const label=isNaN(d.getTime())?m.month:d.toLocaleDateString('en-IN',{month:'long',year:'numeric'});
     const codes=Object.entries(m.codes||{}).map(([code,count])=>`${esc(code)} \u00B7 ${count} order${count!==1?'s':''}`).join('  \u2022  ');
+    // A month that straddles a promotion shows both rates, not the one that paid most.
+    const segs=(m.rates||[]).map(x=>`<i class="mr-rate${Math.abs(Number(x.rate)-rate)>0.004?' off':''}" title="${x.orders} order${x.orders!==1?'s':''} at ${rateTxt(x.rate)}">${rateTxt(x.rate)}</i>`).join('');
     return `<div class="monthly-row" data-month="${id}" role="button" tabindex="0" aria-expanded="${open?'true':'false'}">
-        <div><div class="mr-month">${esc(label)}</div><div class="mr-meta">${m.orders} order${m.orders!==1?'s':''} \u00B7 ${logFmt(m.revenue)} revenue</div>${codes?`<div class="mr-meta" style="margin-top:2px">${codes}</div>`:''}</div>
+        <div><div class="mr-month">${esc(label)}</div><div class="mr-meta">${m.orders} order${m.orders!==1?'s':''} \u00B7 ${logFmt(m.revenue)} revenue${segs?` <span class="mr-rates">${segs}</span>`:''}</div>${codes?`<div class="mr-meta" style="margin-top:2px">${codes}</div>`:''}</div>
         <div class="mr-ord">${m.orders}</div>
         <div class="mr-comm">${logFmt(m.commission)}</div>
       </div>${open?`<div class="monthly-more"><div><span>Earned</span><b>${logFmt(m.earned)}</b></div><div><span>Pending</span><b>${logFmt(m.pending)}</b></div><div><span>Paid</span><b>${logFmt(m.paid)}</b></div><div><span>Reversed</span><b>${logFmt(m.reversed)}</b></div></div>`:''}`;
   }).join('');
-  return `<section class="log-panel${LOGUI.monthlyOpen?' open':''}" id="logMonthly">${logPanelHead('monthlyOpen','Monthly breakdown',`${rate}% rate \u00B7 ${monthly.length} month${monthly.length===1?'':'s'}`)}<div class="log-panel-body">${rows}</div></section>`;
+  const head=seen.size>1?`${seen.size} rates \u00B7 ${monthly.length} month${monthly.length===1?'':'s'}`:`${rate}% rate \u00B7 ${monthly.length} month${monthly.length===1?'':'s'}`;
+  return `<section class="log-panel${LOGUI.monthlyOpen?' open':''}" id="logMonthly">${logPanelHead('monthlyOpen','Monthly breakdown',head)}<div class="log-panel-body">${rows}</div></section>`;
 }
 
 function ordersPanel(orders,rate){
   const statusOf=o=>o.is_cancelled?'REVERSED':String(o.commission_status||'PENDING').toUpperCase();
-  const counts={ALL:orders.length,EARNED:0,PENDING:0,PAID:0,REVERSED:0};
-  orders.forEach(o=>{const st=statusOf(o);if(counts[st]!==undefined)counts[st]++});
-  const filtered=LOGUI.orderFilter==='ALL'?orders:orders.filter(o=>statusOf(o)===LOGUI.orderFilter);
+  const counts={ALL:orders.length,EARNED:0,PENDING:0,PAID:0,REVERSED:0,CHANGED:0};
+  orders.forEach(o=>{const st=statusOf(o);if(counts[st]!==undefined)counts[st]++;if(Math.abs(effOf(o,rate).rate-rate)>0.004)counts.CHANGED++});
+  const filtered=LOGUI.orderFilter==='ALL'?orders:LOGUI.orderFilter==='CHANGED'?orders.filter(o=>Math.abs(effOf(o,rate).rate-rate)>0.004):orders.filter(o=>statusOf(o)===LOGUI.orderFilter);
   const {rows:slice,page,pages}=logSlice(filtered,LOGUI.ordersPage,LOGUI.ordersPer);
   LOGUI.ordersPage=page;
-  const chips=['ALL','EARNED','PENDING','PAID','REVERSED'].map(k=>`<button type="button" class="log-chip${LOGUI.orderFilter===k?' on':''}" data-ord-filter="${k}">${k==='ALL'?'All':k.charAt(0)+k.slice(1).toLowerCase()}<s>${counts[k]||0}</s></button>`).join('');
+  // "Rate changed" only earns a chip when something actually changed — a flat
+  // history should not advertise an empty filter.
+  const keys=['ALL','EARNED','PENDING','PAID','REVERSED'].concat(counts.CHANGED?['CHANGED']:[]);
+  const labelOf=k=>k==='ALL'?'All':k==='CHANGED'?'Rate changed':k.charAt(0)+k.slice(1).toLowerCase();
+  const chips=keys.map(k=>`<button type="button" class="log-chip${LOGUI.orderFilter===k?' on':''}" data-ord-filter="${k}">${labelOf(k)}<s>${counts[k]||0}</s></button>`).join('');
   const head='<div class="ord-head" aria-hidden="true"><span>Date</span><span>Order</span><span>Customer</span><span>Code</span><span>Net</span><span>Commission</span><span>Status</span></div>';
   const rows=slice.map(o=>{
     const net=parseFloat(o.net_value)||0;
-    const comm=Math.round(net*rate/100*100)/100;
+    const eff=effOf(o,rate);
+    const off=Math.abs(eff.rate-rate)>0.004;
     const st=statusOf(o).toLowerCase();
     const d=new Date(o.placed_at);
     const dateStr=isNaN(d.getTime())?'\u2014':d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'2-digit'});
@@ -1932,14 +1984,16 @@ function ordersPanel(orders,rate){
         <span class="od-when">${dateStr}<span class="monly"> \u00B7 ${esc(code)}</span></span>
         <span class="od-code">${esc(code)}</span>
         <span class="od-net">${logFmt(net)}</span>
-        <span class="od-comm">${logFmt(comm)}</span>
+        <span class="od-comm">${logFmt(eff.amount)}${off?`<i class="od-rate" title="Struck at ${rateTxt(eff.rate)} the day this order was placed">${rateTxt(eff.rate)}</i>`:''}</span>
         <span class="od-status"><span class="od-pill ${st}">${st}</span></span>
       </div>`;
   }).join('');
+  const span=rateSpan(orders,rate);
+  const onNet=span.changed?`${rateTxt(span.rates[0])}\u2013${rateTxt(span.rates[span.rates.length-1])} on net`:`${rate}% on net`;
   const body=orders.length
     ? `<div class="log-toolbar">${chips}<span class="tf-right">${filtered.length===orders.length?orders.length+' orders':filtered.length+' of '+orders.length}</span></div>${head}${rows||'<div class="empty" style="padding:16px 18px">No orders in this state.</div>'}${pages>1?logPager('orders',page,pages,filtered.length,LOGUI.ordersPer,'order'):''}`
     : '<div class="empty" style="padding:16px 18px">No commissioned orders yet. They land here the moment an order is placed on your code.</div>';
-  return `<section class="log-panel${LOGUI.ordersOpen?' open':''}" id="logOrders">${logPanelHead('ordersOpen','Orders',`${orders.length} total \u00B7 ${rate}% on net`)}<div class="log-panel-body">${body}</div></section>`;
+  return `<section class="log-panel${LOGUI.ordersOpen?' open':''}" id="logOrders">${logPanelHead('ordersOpen','Orders',`${orders.length} total \u00B7 ${onNet}`)}<div class="log-panel-body">${body}</div></section>`;
 }
 
 function requestsPanel(prs){
@@ -2018,7 +2072,7 @@ function renderLog(){
   let html=`<div class="comm-hero">
     <div class="cm-top"><span class="cm-label">Total commission earned</span><span class="cm-live"><i></i>Live</span></div>
     <div class="cm-earned">${logFmt(s.total_commission)}</div>
-    <div class="cm-sub">${s.total_orders||0} orders &middot; ${logFmt(s.total_revenue)} attributed &middot; ${rate}% on net${s.is_override?' &middot; personal rate':(s.next_change_rate?` &middot; ${s.next_change_rate}% at ${esc(s.next_change_level_name||'the next raise')}`:'')}</div>
+    <div class="cm-sub">${s.total_orders||0} orders &middot; ${logFmt(s.total_revenue)} attributed &middot; ${heroRateNote(s,rate)}${s.is_override?' &middot; personal rate':(s.next_change_rate?` &middot; ${s.next_change_rate}% at ${esc(s.next_change_level_name||'the next raise')}`:'')}</div>
     <dl class="cm-stats four">
       <div><dt>Earned</dt><dd>${logFmt(s.earned)}</dd></div>
       <div><dt>Pending</dt><dd>${logFmt(s.pending)}</dd></div>

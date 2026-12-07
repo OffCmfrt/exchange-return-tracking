@@ -11,6 +11,7 @@ const AttributionService = require('./AttributionService');
 const PayoutService = require('./PayoutService');
 const GamificationService = require('./GamificationService');
 const CommissionService = require('./CommissionService');
+const CommissionRollup = require('./CommissionRollup');
 const DiscountCodeService = require('./DiscountCodeService');
 
 module.exports = {
@@ -23,5 +24,6 @@ module.exports = {
   PayoutService,
   GamificationService,
   CommissionService,
+  CommissionRollup,
   DiscountCodeService
 };

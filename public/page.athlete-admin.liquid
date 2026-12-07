@@ -391,6 +391,104 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
   .ah-online-panel{position:static}
   .ah-completed-filters{flex-direction:column;align-items:stretch}
 }
+
+/* ══ COMMISSIONS ROLLUP ══
+   Read-model of attributed_orders at each order's own frozen rate. Everything is
+   monochrome and rule-based like the rest of the console; hierarchy comes from
+   weight and spacing, not colour. */
+.ac-head{display:flex;justify-content:space-between;align-items:flex-start;gap:1.5rem;flex-wrap:wrap;margin-bottom:1.5rem}
+.ac-title{font-size:.65rem;letter-spacing:.18em;text-transform:uppercase;font-weight:700}
+.ac-sub{font-family:var(--mono);font-size:.58rem;color:var(--muted);margin-top:.45rem;letter-spacing:.04em}
+.ac-controls{display:flex;flex-direction:column;gap:.55rem;align-items:flex-end}
+.ac-ctl-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.ac-seg{display:inline-flex;border:1px solid var(--border);background:var(--surface)}
+.ac-seg button{background:transparent;border:none;border-right:1px solid var(--border);color:var(--muted);
+  font-family:var(--font);font-size:.5rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+  padding:.5rem .75rem;cursor:pointer;transition:all var(--transition);white-space:nowrap}
+.ac-seg button:last-child{border-right:none}
+.ac-seg button:hover{color:var(--text-2);background:var(--surface-2)}
+.ac-seg button.on{color:var(--bg);background:var(--text)}
+.ac-custom{display:flex;gap:.45rem;align-items:center}
+/* display:flex would otherwise beat the [hidden] attribute's display:none. */
+.ac-custom[hidden]{display:none}
+.ac-custom input{width:auto;margin:0;padding:.45rem .6rem;font-size:.65rem;font-family:var(--mono);color-scheme:dark}
+.ac-custom .dash{color:var(--faint);font-family:var(--mono);font-size:.65rem}
+.ac-stats{display:grid;grid-template-columns:repeat(6,1fr);gap:1px;background:var(--border);
+  border:1px solid var(--border);margin-bottom:1.25rem}
+.ac-stat{background:var(--surface);padding:1.1rem 1.25rem}
+.ac-stat .k{font-size:.5rem;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.ac-stat .v{font-family:var(--mono);font-size:1.25rem;font-weight:800;margin-top:.45rem;line-height:1}
+.ac-stat .s{font-size:.58rem;color:var(--muted);margin-top:.35rem;font-family:var(--mono)}
+.ac-up{color:var(--success)}.ac-down{color:var(--danger)}.ac-flat{color:var(--muted)}
+.ac-panels{display:grid;grid-template-columns:1.7fr 1fr;gap:1px;background:var(--border);
+  border:1px solid var(--border);margin-bottom:1.25rem}
+.ac-card{background:var(--surface);padding:1.25rem 1.5rem;min-width:0}
+.ac-card-head{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;
+  font-size:.5rem;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:1.1rem}
+.ac-card-meta{font-family:var(--mono);font-size:.55rem;letter-spacing:.05em;text-transform:none;color:var(--faint);white-space:nowrap}
+.ac-chart{width:100%;display:block;overflow:visible}
+.ac-chart .bar{fill:var(--surface-3);transition:fill .15s}
+.ac-chart .bar:hover{fill:var(--text-2)}
+.ac-chart .bar.peak{fill:var(--text)}
+.ac-chart .grid{stroke:var(--border);stroke-width:1}
+.ac-chart .axis{font-family:var(--mono);font-size:7.5px;fill:var(--faint);letter-spacing:.06em}
+.ac-chart .axis.hot{fill:var(--text-2)}
+.ac-chart .top{fill:var(--text)}
+.ac-bands{display:flex;flex-direction:column}
+.ac-band{padding:.6rem 0;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:.9rem}
+.ac-band:last-child{border-bottom:none}
+.ac-band .pct{font-family:var(--mono);font-size:.9rem;font-weight:800;width:56px;flex:none}
+.ac-band .body{flex:1;min-width:0}
+.ac-band .who{font-size:.6rem;color:var(--muted);font-family:var(--mono)}
+.ac-band .track{height:2px;background:var(--border);margin-top:.4rem}
+.ac-band .track i{display:block;height:2px;background:var(--text)}
+.ac-band .amt{font-family:var(--mono);font-size:.7rem;font-weight:700;text-align:right;flex:none}
+.ac-alerts{margin-bottom:1.25rem}
+.ac-alert{display:flex;gap:.85rem;align-items:flex-start;padding:.8rem 1.1rem;border:1px solid var(--border);
+  border-left:2px solid var(--warning);background:var(--surface);margin-bottom:1px;font-size:.65rem;color:var(--text-2);line-height:1.5}
+.ac-alert.info{border-left-color:var(--info)}
+.ac-alert.warn{border-left-color:var(--warning)}
+.ac-alert b{color:var(--text);font-weight:700}
+.ac-alert .tag{font-family:var(--mono);font-size:.5rem;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--muted);flex:none;padding-top:.15rem;width:78px}
+.ac-filter-bar{display:flex;gap:.6rem;align-items:center;margin-bottom:1rem;flex-wrap:wrap}
+.ac-filter-bar .ah-input{margin:0;padding:.45rem .7rem;font-size:.68rem;width:190px}
+.ac-filter-bar select.ah-input{width:132px;cursor:pointer}
+.ac-filter-bar .ac-search{width:230px}
+.ac-count{font-family:var(--mono);font-size:.6rem;color:var(--muted);margin-left:auto;white-space:nowrap}
+.ac-count b{color:var(--text)}
+.ac-table th{cursor:pointer;user-select:none;white-space:nowrap}
+.ac-table th:hover{color:var(--text-2)}
+.ac-table th.on{color:var(--text)}
+.ac-table th .caret{font-size:.55rem;opacity:.7;margin-left:.25rem}
+.ac-table td.ac-num{text-align:right;font-family:var(--mono);white-space:nowrap}
+.ac-table tr.ac-xrow td{background:var(--surface-2);padding:0;border-bottom:1px solid var(--border)}
+.ac-xbody{padding:1.1rem 1.25rem}
+.ac-seg-list{display:flex;gap:1px;background:var(--border);border:1px solid var(--border);flex-wrap:wrap}
+.ac-seg-item{background:var(--surface);padding:.7rem .95rem;min-width:140px;flex:1}
+.ac-seg-item .r{font-family:var(--mono);font-size:.95rem;font-weight:800}
+.ac-seg-item .m{font-size:.55rem;color:var(--muted);font-family:var(--mono);margin-top:.3rem;line-height:1.5}
+.ac-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.6rem;margin-top:1rem}
+.ac-kv>div{border-left:2px solid var(--border);padding-left:.7rem}
+.ac-kv .k{font-size:.5rem;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.ac-kv .v{font-family:var(--mono);font-size:.75rem;font-weight:700;margin-top:.25rem}
+.ac-src{font-family:var(--mono);font-size:.5rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-top:2px}
+.ac-src.pinned{color:var(--warning)}
+.ac-src.ladder{color:var(--text-2)}
+.ac-share{height:2px;background:var(--border);margin-top:.35rem;margin-left:auto;width:46px}
+.ac-share i{display:block;height:2px;background:var(--text-2)}
+.ac-rank{font-family:var(--mono);font-size:.6rem;color:var(--faint);width:28px}
+.ac-rank.top{color:var(--text);font-weight:700}
+.ac-spark{display:flex;align-items:center;gap:2px;height:22px}
+.ac-spark i{display:block;width:5px;background:var(--surface-3);min-height:1px;flex:none}
+.ac-spark i.hi{background:var(--text-2)}
+.ac-spark i.now{background:var(--text)}
+.ac-skel{height:11px;background:linear-gradient(90deg,var(--surface-2) 25%,var(--surface-3) 50%,var(--surface-2) 75%);
+  background-size:200% 100%;animation:acShim 1.2s linear infinite}
+@keyframes acShim{from{background-position:200% 0}to{background-position:-200% 0}}
+@media(max-width:1100px){.ac-stats{grid-template-columns:repeat(3,1fr)}.ac-panels{grid-template-columns:1fr}}
+@media(max-width:768px){.ac-stats{grid-template-columns:repeat(2,1fr)}.ac-head{flex-direction:column;align-items:stretch}
+  .ac-controls{align-items:flex-start}.ac-filter-bar .ah-input,.ac-filter-bar select.ah-input{width:100%}}
 </style>
 </head>
 <body>
@@ -439,6 +537,7 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
       <div class="ah-nav-group">
         <div class="ah-nav-group-label">System</div>
         <div class="ah-nav-item" data-section="ladder">Level Ladder</div>
+        <div class="ah-nav-item" data-section="commissions">Commissions</div>
         <div class="ah-nav-item" data-section="ledger">Ledger</div>
         <div class="ah-nav-item" data-section="payouts">Payouts</div>
         <div class="ah-nav-item" data-section="settings">Settings</div>
@@ -682,6 +781,117 @@ html,body{background:var(--bg);color:var(--text);font-family:var(--font);
             <tbody id="payoutsTable"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- COMMISSIONS -->
+      <div class="ah-section" id="sec-commissions">
+        <div class="ac-head">
+          <div>
+            <h2 class="ac-title">Commission Ledger</h2>
+            <div class="ac-sub" id="cmWindowLine">Every order at the rate frozen on its own row.</div>
+          </div>
+          <div class="ac-controls">
+            <div class="ac-ctl-row">
+              <div class="ac-seg" id="cmPeriodSeg">
+                <button type="button" data-period="week">This week</button>
+                <button type="button" data-period="last_week">Last week</button>
+                <button type="button" data-period="month" class="on">This month</button>
+                <button type="button" data-period="last_month">Last month</button>
+                <button type="button" data-period="quarter">Quarter</button>
+                <button type="button" data-period="year">Year</button>
+                <button type="button" data-period="all">All</button>
+                <button type="button" data-period="custom">Custom</button>
+              </div>
+            </div>
+            <div class="ac-ctl-row">
+              <div class="ac-custom" id="cmCustom" hidden>
+                <input type="date" class="ah-input" id="cmFrom">
+                <span class="dash">&rarr;</span>
+                <input type="date" class="ah-input" id="cmTo">
+              </div>
+              <div class="ac-seg" id="cmBucketSeg">
+                <button type="button" data-bucket="weekly">Weekly buckets</button>
+                <button type="button" data-bucket="monthly">Monthly buckets</button>
+                <button type="button" data-bucket="auto" class="on">Auto</button>
+              </div>
+              <button type="button" class="ah-btn ah-btn-sm ah-btn-outline" onclick="cmLoad(true)">Refresh</button>
+              <button type="button" class="ah-btn ah-btn-sm ah-btn-outline" onclick="cmExport()">Export CSV</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ac-stats" id="cmStats"></div>
+
+        <div class="ac-panels">
+          <div class="ac-card">
+            <div class="ac-card-head"><span>Payout across the window</span><span class="ac-card-meta" id="cmTrendMeta">—</span></div>
+            <div id="cmTrend"></div>
+          </div>
+          <div class="ac-card">
+            <div class="ac-card-head"><span>Rate bands</span><span class="ac-card-meta" id="cmBandMeta">—</span></div>
+            <div class="ac-bands" id="cmBands"></div>
+          </div>
+        </div>
+
+        <div class="ac-alerts" id="cmAlerts"></div>
+
+        <div class="ac-filter-bar">
+          <input type="text" class="ah-input ac-search" id="cmSearch" placeholder="Search name, handle, athlete no…">
+          <select class="ah-input" id="cmLevel"><option value="">All levels</option></select>
+          <select class="ah-input" id="cmStatus">
+            <option value="">All statuses</option>
+            <option value="ACTIVE">Active</option>
+            <option value="ON_TRIAL">On trial</option>
+            <option value="RESERVE">Reserve</option>
+            <option value="SUSPENDED">Suspended</option>
+            <option value="DISCHARGED">Discharged</option>
+          </select>
+          <select class="ah-input" id="cmSource">
+            <option value="">Any rate source</option>
+            <option value="LADDER">Ladder only</option>
+            <option value="PINNED">Pinned only</option>
+            <option value="DEFAULT">Default only</option>
+          </select>
+          <select class="ah-input" id="cmChange">
+            <option value="">Any rate move</option>
+            <option value="CHANGED">Rate changed</option>
+            <option value="FLAT">Rate held</option>
+          </select>
+          <select class="ah-input" id="cmEarning">
+            <option value="">All athletes</option>
+            <option value="EARNING">Earning in window</option>
+            <option value="IDLE">No orders in window</option>
+            <option value="DUE">Has pending</option>
+            <option value="PAID">Has paid</option>
+            <option value="REVERSED">Has reversals</option>
+          </select>
+          <input type="number" class="ah-input" id="cmMin" placeholder="Min ₹ payout" min="0" step="100" style="width:130px">
+          <span class="ac-count" id="cmCount">—</span>
+        </div>
+
+        <div class="ah-table-wrap">
+          <table class="ah-table ac-table">
+            <thead>
+              <tr>
+                <th data-cm-sort="rank" style="width:34px">#</th>
+                <th data-cm-sort="name">Athlete</th>
+                <th data-cm-sort="level_ordinal">Level</th>
+                <th data-cm-sort="rate">Rate</th>
+                <th data-cm-sort="orders" class="ac-num" style="text-align:right">Orders</th>
+                <th data-cm-sort="revenue" class="ac-num" style="text-align:right">Net value</th>
+                <th data-cm-sort="commission" class="ac-num" style="text-align:right">Commission</th>
+                <th data-cm-sort="earned" class="ac-num" style="text-align:right">Earned</th>
+                <th data-cm-sort="pending" class="ac-num" style="text-align:right">Pending</th>
+                <th data-cm-sort="paid" class="ac-num" style="text-align:right">Paid</th>
+                <th data-cm-sort="reversed" class="ac-num" style="text-align:right">Reversed</th>
+                <th data-cm-sort="delta_pct" class="ac-num" style="text-align:right" title="Against the equally long window immediately before this one">vs prev</th>
+                <th style="width:110px">Trend</th>
+              </tr>
+            </thead>
+            <tbody id="cmTable"></tbody>
+          </table>
+        </div>
+        <div class="ah-pagination" id="cmPager"></div>
       </div>
 
       <!-- SETTINGS -->
@@ -2956,6 +3166,455 @@ async function rejectShopRedemption(id) {
   } catch (err) { showToast('Network error', 'error'); }
 }
 
+// ══════════════════════════════════════════════════════════════════════════
+// COMMISSION LEDGER (Commissions tab)
+// ──────────────────────────────────────────────────────────────────────────
+// One GET returns the whole population for the window; every filter, sort, the
+// expansion rows and the CSV then run in memory, so typing never round-trips.
+// Amounts come from the rate frozen on each order row: promoting an athlete or
+// editing the ladder changes tomorrow's orders, never a month that has closed.
+// Charts are hand-built SVG — this page loads no chart library.
+// ══════════════════════════════════════════════════════════════════════════
+
+const CM = {
+  data: null, loading: false, loaded: false, stale: true,
+  period: 'month', bucket: 'auto',
+  search: '', level: '', status: '', source: '', change: '', earning: '', min: '',
+  sort: 'commission', dir: -1, page: 1, size: 25, open: new Set(), err: ''
+};
+
+const cmMoney = v => '\u20B9' + Math.round(Number(v) || 0).toLocaleString('en-IN');
+const cmNum = v => (Number(v) || 0).toLocaleString('en-IN');
+const cmPct = v => (v == null || !Number.isFinite(Number(v))) ? '—' : (Math.round(Number(v) * 100) / 100) + '%';
+const cmDay = iso => !iso ? '—' : new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' });
+
+// Filtering is a single pass over an in-memory array — athletes number in the
+// tens, so there is nothing to paginate at the source.
+function cmFiltered() {
+  const rows = ((CM.data || {}).rows) || [];
+  const q = CM.search.trim().toLowerCase();
+  const min = parseFloat(CM.min) || 0;
+  const out = rows.filter(r => {
+    if (q && !`${r.name || ''} ${r.instagram_handle || ''} ${r.athlete_no || ''} #${r.id}`.toLowerCase().includes(q)) return false;
+    if (CM.level && String(r.level_id) !== CM.level) return false;
+    if (CM.status && r.athlete_status !== CM.status) return false;
+    if (CM.source && r.rate_source !== CM.source) return false;
+    if (CM.change === 'CHANGED' && !r.rate_changed) return false;
+    if (CM.change === 'FLAT' && r.rate_changed) return false;
+    if (CM.earning === 'EARNING' && !(r.orders > 0)) return false;
+    if (CM.earning === 'IDLE' && r.orders > 0) return false;
+    if (CM.earning === 'DUE' && !(r.pending > 0)) return false;
+    if (CM.earning === 'PAID' && !(r.paid > 0)) return false;
+    if (CM.earning === 'REVERSED' && !(r.reversed > 0)) return false;
+    if (min && (Number(r.commission) || 0) < min) return false;
+    return true;
+  });
+  const k = CM.sort, dir = CM.dir;
+  out.sort((a, b) => {
+    const x = a[k], y = b[k];
+    if (typeof x === 'string' || typeof y === 'string') return String(x || '').localeCompare(String(y || ''), 'en') * dir;
+    return ((Number(x) || 0) - (Number(y) || 0)) * dir;
+  });
+  return out;
+}
+
+async function cmLoad(force) {
+  if (CM.loading) return;
+  if (CM.loaded && !force && !CM.stale) { cmRender(); return; }
+  if (CM.period === 'custom' && !document.getElementById('cmFrom').value && !document.getElementById('cmTo').value) {
+    showToast('Pick a start date for the custom window', 'error');
+    document.getElementById('cmFrom').focus();
+    return;
+  }
+  CM.loading = true;
+  cmSkeleton();
+  const qs = new URLSearchParams({ period: CM.period, bucket: CM.bucket });
+  if (CM.period === 'custom') {
+    const f = document.getElementById('cmFrom').value, t = document.getElementById('cmTo').value;
+    if (f) qs.set('from', f);
+    if (t) qs.set('to', t);
+  }
+  try {
+    const res = await fetch(API + '/commissions?' + qs.toString(), { headers: ah() });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || !payload.success) throw new Error(payload.error || 'Rollup failed (' + res.status + ')');
+    CM.data = payload.data;
+    CM.loaded = true; CM.stale = false; CM.err = '';
+    cmFillLevels();
+    cmRender();
+  } catch (err) {
+    CM.err = err.message || 'Could not load commissions';
+    CM.data = null; CM.stale = true;
+    cmError(CM.err);
+  } finally {
+    CM.loading = false;
+  }
+}
+
+// A rate edit on the ladder or an athlete pin does not move history, but it does
+// move the "rate" column beside it, so the tab is marked dirty rather than refetched.
+function cmMarkStale() {
+  CM.stale = true;
+  if (document.getElementById('sec-commissions')?.classList.contains('active')) cmLoad(true);
+}
+
+function cmFillLevels() {
+  const sel = document.getElementById('cmLevel');
+  if (!sel || sel.dataset.filled === '1') return;
+  const ladder = ((CM.data || {}).ladder) || [];
+  sel.innerHTML = '<option value="">All levels</option>' + ladder
+    .slice().sort((a, b) => (b.ordinal || 0) - (a.ordinal || 0))
+    .map(l => `<option value="${l.id}">${esc(l.display_name || l.code)} (${cmPct(l.commission_pct)})</option>`)
+    .join('');
+  sel.dataset.filled = '1';
+}
+
+function cmSkeleton() {
+  document.getElementById('cmStats').innerHTML =
+    Array.from({ length: 6 }, () => '<div class="ac-stat"><div class="ac-skel" style="width:60%"></div><div class="ac-skel" style="width:82%;height:20px;margin-top:.7rem"></div><div class="ac-skel" style="width:45%;margin-top:.6rem"></div></div>').join('');
+  document.getElementById('cmTrend').innerHTML = '<div class="ac-skel" style="height:150px"></div>';
+  document.getElementById('cmBands').innerHTML =
+    Array.from({ length: 4 }, () => '<div class="ac-skel" style="height:14px;margin:.6rem 0"></div>').join('');
+  document.getElementById('cmAlerts').innerHTML = '';
+  document.getElementById('cmTable').innerHTML =
+    Array.from({ length: 8 }, () => `<tr><td colspan="12"><div class="ac-skel" style="width:${70 + Math.round(Math.random() * 28)}%"></div></td></tr>`).join('');
+  document.getElementById('cmPager').innerHTML = '';
+  document.getElementById('cmCount').textContent = 'Loading…';
+}
+
+function cmError(msg) {
+  document.getElementById('cmStats').innerHTML = '';
+  document.getElementById('cmTrend').innerHTML = '';
+  document.getElementById('cmBands').innerHTML = '';
+  document.getElementById('cmTrendMeta').textContent = '';
+  document.getElementById('cmBandMeta').textContent = '';
+  document.getElementById('cmCount').textContent = 'Failed';
+  document.getElementById('cmAlerts').innerHTML =
+    `<div class="ac-alert"><span class="tag">Error</span><span>${esc(msg)} — <button type="button" class="ah-btn ah-btn-sm ah-btn-outline" style="padding:.2rem .6rem" onclick="cmLoad(true)">Retry</button></span></div>`;
+  document.getElementById('cmTable').innerHTML =
+    '<tr><td colspan="12" style="text-align:center;padding:2.5rem;color:var(--muted)">No commission data</td></tr>';
+  document.getElementById('cmPager').innerHTML = '';
+}
+
+// ── Trend: commission per bucket, bars only ──
+function cmTrendChart(series, bucket) {
+  if (!series || !series.length) return '<div class="muted" style="font-size:.65rem">No buckets in this window.</div>';
+  const W = 1000, H = 150, floor = 14;
+  const max = series.reduce((m, s) => Math.max(m, Number(s.commission) || 0), 0) || 1;
+  const step = W / series.length;
+  const gap = Math.min(12, step * 0.3);
+  const peak = series.reduce((m, s) => ((Number(s.commission) || 0) > (Number(m.commission) || 0) ? s : m), series[0]);
+  const usable = H - floor;
+  let bars = '';
+  series.forEach((s, i) => {
+    const v = Number(s.commission) || 0;
+    const h = v > 0 ? Math.max(2, (v / max) * usable) : 0;
+    const x = i * step + gap / 2;
+    const w = Math.max(1, step - gap);
+    bars += `<rect class="bar${s === peak ? ' peak' : ''}" x="${x.toFixed(1)}" y="${(H - h).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(s.label)} \u00B7 ${cmMoney(v)} \u00B7 ${cmNum(s.orders)} orders \u00B7 ${cmMoney(s.revenue)} net</title></rect>`;
+  });
+  const grid = [0.25, 0.5, 0.75, 1].map(f =>
+    `<line class="grid" x1="0" y1="${(H - f * usable).toFixed(1)}" x2="${W}" y2="${(H - f * usable).toFixed(1)}" vector-effect="non-scaling-stroke"/>`).join('');
+  const lblStep = Math.ceil(series.length / 8);
+  const labels = series.map((s, i) => {
+    const show = (i % lblStep === 0) || s === peak || i === series.length - 1;
+    return `<div style="flex:1;text-align:center;font-family:var(--mono);font-size:.5rem;color:${s === peak ? 'var(--text)' : 'var(--faint)'};overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${show ? esc(s.label) : '\u00B7'}</div>`;
+  }).join('');
+  return `<svg class="ac-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px" role="img" aria-label="Commission by ${bucket}">${grid}${bars}<line class="grid" x1="0" y1="${H}" x2="${W}" y2="${H}" vector-effect="non-scaling-stroke"/></svg>
+    <div style="display:flex;gap:2px;margin-top:.5rem">${labels}</div>`;
+}
+
+// Per-athlete trend: same bars, tiny, so a spike or a dead month reads at a glance.
+function cmSpark(series) {
+  if (!series || !series.length) return '<span class="muted" style="font-size:.6rem">\u2014</span>';
+  const max = series.reduce((m, s) => Math.max(m, Number(s.commission) || 0), 0);
+  return `<div class="ac-spark">${series.map(s => {
+    const v = Number(s.commission) || 0;
+    const h = max > 0 ? Math.max(2, (v / max) * 20) : 2;
+    return `<i class="${v === max && v > 0 ? 'now' : (v > 0 ? 'hi' : '')}" style="height:${h.toFixed(1)}px" title="${esc(s.label)} \u00B7 ${cmMoney(v)}"></i>`;
+  }).join('')}</div>`;
+}
+
+function cmDelta(pct) {
+  const v = Math.round(Number(pct) || 0);
+  if (!v) return '<span class="ac-flat">\u2014</span>';
+  return `<span class="${v > 0 ? 'ac-up' : 'ac-down'}">${v > 0 ? '\u25B2' : '\u25BC'} ${Math.abs(v)}%</span>`;
+}
+
+const CM_SRC_LABEL = { PINNED: 'pinned', LADDER: 'ladder', DEFAULT: 'default' };
+// Pager buttons are built by two functions, so the helper lives at module scope.
+function cmBtn(label, page, dis, on) {
+  return `<button type="button"${dis ? ' disabled' : ''} class="${on ? 'active' : ''}" onclick="cmPage(${page})">${label}</button>`;
+}
+
+function cmRender() {
+  const d = CM.data || {};
+  const t = d.totals || {};
+  const w = d.window || {};
+  const rows = cmFiltered();
+
+  const comparable = w.comparable !== false;
+  document.getElementById('cmWindowLine').innerHTML =
+    `${esc(w.label || 'Window')} \u00B7 ${w.bucket === 'weekly' ? 'weekly' : 'monthly'} buckets \u00B7 ${w.days || 0} days`
+    + (comparable ? ` \u00B7 vs ${cmDay(w.prev_from)}\u2013${cmDay(new Date(new Date(w.prev_to).getTime() - 86400000).toISOString())}` : ' \u00B7 no comparison window')
+    + ' \u00B7 IST';
+
+  const topRate = Math.max(0, ...(((d.rows) || []).map(r => Number(r.rate) || 0)));
+  document.getElementById('cmStats').innerHTML = [
+    { k: 'Commission payable', v: cmMoney(t.commission), s: t.has_baseline === false ? (comparable ? 'no orders in the previous window' : 'whole programme history') : `${cmDelta(t.delta_pct)} vs previous ${w.days || 0}d` },
+    { k: 'Attributed net', v: cmMoney(t.revenue), s: `${cmNum(t.orders)} orders \u00B7 ${cmNum(t.self_orders)} self` },
+    { k: 'Blended rate', v: cmPct(t.blended_rate), s: `${(d.bands || []).length} rates paid \u00B7 top ${cmPct(topRate)}` },
+    { k: 'Settled / pending', v: cmMoney(t.earned), s: `${cmMoney(t.pending)} awaiting settlement` },
+    { k: 'Paid out', v: cmMoney(t.paid), s: `${cmMoney(t.reversed)} reversed` },
+    { k: 'Athletes earning', v: `${cmNum(t.earning)}/${cmNum(t.athletes)}`, s: `${cmNum(t.pinned_athletes)} pinned \u00B7 ${cmNum(t.rate_changed_athletes)} changed` }
+  ].map(x => `<div class="ac-stat"><div class="k">${x.k}</div><div class="v">${x.v}</div><div class="s">${x.s}</div></div>`).join('');
+
+  const series = d.series || [];
+  const peak = series.reduce((m, s) => ((Number(s.commission) || 0) > (Number(m.commission) || 0) ? s : m), series[0] || {});
+  document.getElementById('cmTrend').innerHTML = cmTrendChart(series, w.bucket);
+  document.getElementById('cmTrendMeta').innerHTML =
+    `peak ${esc(peak.label || '\u2014')} ${cmMoney(peak.commission)}` + (w.series_capped ? ' \u00B7 newest 24 buckets only' : '');
+
+  const bands = d.bands || [];
+  const bandMax = bands.reduce((m, b) => Math.max(m, Number(b.commission) || 0), 0) || 1;
+  document.getElementById('cmBands').innerHTML = bands.length ? bands.map(b => `
+    <div class="ac-band">
+      <div class="pct">${cmPct(b.rate)}</div>
+      <div class="body">
+        <div class="who">${b.athletes} athlete${b.athletes !== 1 ? 's' : ''} \u00B7 ${cmNum(b.orders)} orders${b.pinned ? ` \u00B7 <span style="color:var(--warning)">${b.pinned} pinned</span>` : ''}</div>
+        <div class="track"><i style="width:${(((Number(b.commission) || 0) / bandMax) * 100).toFixed(1)}%"></i></div>
+      </div>
+      <div class="amt">${cmMoney(b.commission)}</div>
+    </div>`).join('')
+    : '<div class="muted" style="font-size:.65rem">Nothing paid in this window.</div>';
+  document.getElementById('cmBandMeta').textContent =
+    d.rate_columns_available === false ? 'override columns not migrated' : `default ${cmPct(d.default_rate)}`;
+
+  cmAlerts(d, rows);
+  cmRenderTable(rows);
+}
+
+function cmAlerts(d, rows) {
+  const t = d.totals || {};
+  const out = [];
+  if (d.partial) out.push(['warn', 'Truncated read', 'The window exceeded the page cap, so these totals are a <b>floor</b>, not the true figure. Narrow the period.']);
+  if (d.rate_columns_available === false) out.push(['warn', 'Migration pending', '<b>supabase_migration_athlete_commission_override.sql</b> has not run, so pinned rates are invisible and every athlete reads as ladder-priced.']);
+  const changed = ((d.rows) || []).filter(r => r.rate_changed);
+  if (changed.length) out.push(['info', 'Mid-window move',
+    `<b>${changed.length}</b> athlete${changed.length !== 1 ? 's were' : ' was'} paid at more than one rate in ${esc((d.window || {}).label || 'this window')} \u2014 the money is split across the segments, not struck at today's rate. `
+    + changed.slice(0, 8).map(r => `<button type="button" class="ah-btn ah-btn-sm ah-btn-outline" style="padding:.15rem .5rem;font-size:.55rem;margin:0 0 0 .3rem" onclick="cmJump(${r.id})">${esc(r.name)} ${r.rate_segments.map(s => cmPct(s.rate)).join('\u2192')}</button>`).join('')
+    + (changed.length > 8 ? ` <span class="muted">+${changed.length - 8} more</span>` : '')]);
+  if (d.ladder_updated_at) out.push(['info', 'Ladder edited', `Level rates last changed <b>${cmDay(d.ladder_updated_at)}</b>. That re-prices orders placed from that day only \u2014 a closed month stays closed.`]);
+  if (!out.length && !rows.length && !((d.rows) || []).length) out.push(['info', 'Empty window', 'No attributed orders in this period. Try <b>Year</b> or <b>All</b>.']);
+  document.getElementById('cmAlerts').innerHTML = out.map(([cls, tag, body]) =>
+    `<div class="ac-alert ${cls}"><span class="tag">${tag}</span><span>${body}</span></div>`).join('');
+}
+
+function cmRenderTable(rows) {
+  const d = CM.data || {};
+  const top = ((d.rows) || []).reduce((m, r) => Math.max(m, Number(r.commission) || 0), 0) || 1;
+  const pages = Math.max(1, Math.ceil(rows.length / CM.size));
+  CM.page = Math.min(Math.max(1, CM.page), pages);
+  const slice = rows.slice((CM.page - 1) * CM.size, CM.page * CM.size);
+  const tbody = document.getElementById('cmTable');
+
+  if (!slice.length) {
+    tbody.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:2.5rem;color:var(--muted)">No athlete matches these filters</td></tr>';
+  } else {
+    tbody.innerHTML = slice.map(r => {
+      const openRow = CM.open.has(r.id);
+      const share = ((Number(r.commission) || 0) / top) * 100;
+      const srcCls = r.rate_source === 'PINNED' ? 'pinned' : (r.rate_source === 'LADDER' ? 'ladder' : '');
+      const sinceBit = r.rate_since ? `since ${cmDay(r.rate_since)}` : (r.rate_source === 'PINNED' ? 'pinned' : 'no date');
+      const moves = (r.level_changes || []).length;
+      return `<tr style="cursor:pointer" data-cm-row="${r.id}" onclick="cmToggle(${r.id})">
+        <td><span class="ac-rank${r.rank <= 3 ? ' top' : ''}">${r.rank}</span></td>
+        <td><strong>${esc(r.name || 'Unnamed')}</strong><div class="muted mono" style="font-size:.58rem;margin-top:2px">${esc(r.instagram_handle || '@—')} \u00B7 ${esc(r.athlete_no || ('#' + r.id))}</div></td>
+        <td>${esc(r.level_name || 'Unranked')}${moves ? `<div class="ac-src" style="color:var(--info)">${moves} level move${moves !== 1 ? 's' : ''}</div>` : ''}</td>
+        <td class="ac-num"><b>${cmPct(r.rate)}</b><div class="ac-src ${srcCls}">${CM_SRC_LABEL[r.rate_source] || r.rate_source} \u00B7 ${sinceBit}</div></td>
+        <td class="ac-num">${cmNum(r.orders)}${r.self_orders ? `<div class="ac-src">${r.self_orders} self</div>` : ''}</td>
+        <td class="ac-num">${cmMoney(r.revenue)}<div class="ac-src">avg ${cmMoney(r.avg_order_value)}</div></td>
+        <td class="ac-num"><b style="font-weight:800">${cmMoney(r.commission)}</b><div class="ac-share"><i style="width:${share.toFixed(1)}%"></i></div></td>
+        <td class="ac-num">${cmMoney(r.earned)}</td>
+        <td class="ac-num"${r.pending > 0 ? ' style="color:var(--warning)"' : ''}>${cmMoney(r.pending)}</td>
+        <td class="ac-num">${cmMoney(r.paid)}</td>
+        <td class="ac-num">${cmMoney(r.reversed)}</td>
+        <td class="ac-num">${cmDelta(r.delta_pct)}</td>
+        <td>${cmSpark(r.series)}</td>
+      </tr>${openRow ? cmDetailRow(r) : ''}`;
+    }).join('');
+  }
+
+  document.getElementById('cmCount').innerHTML =
+    `<b>${cmNum(rows.length)}</b> of ${cmNum((d.rows || []).length)} athletes \u00B7 ${cmMoney(rows.reduce((s, r) => s + (Number(r.commission) || 0), 0))} filtered payout`;
+
+  const pager = document.getElementById('cmPager');
+  pager.innerHTML = rows.length > CM.size
+    ? [cmBtn('\u2039', CM.page - 1, CM.page <= 1), ...cmPageNums(pages), cmBtn('\u203A', CM.page + 1, CM.page >= pages),
+       `<span class="info">${CM.page}/${pages}</span>`,
+       `<select class="ah-input" style="width:auto;margin:0;padding:.3rem .5rem;font-size:.6rem" onchange="cmSetSize(this.value)">${[10, 25, 50, 100, 9999].map(n => `<option value="${n}"${n === CM.size ? ' selected' : ''}>${n === 9999 ? 'All' : n + ' rows'}</option>`).join('')}</select>`].join('')
+    : '';
+}
+
+function cmPageNums(pages) {
+  const out = [];
+  for (let i = 1; i <= pages; i++) {
+    if (i === 1 || i === pages || Math.abs(i - CM.page) <= 1) out.push(cmBtn(String(i), i, false, i === CM.page));
+    else if (Math.abs(i - CM.page) === 2) out.push('<span class="info">…</span>');
+  }
+  return out;
+}
+
+function cmDetailRow(r) {
+  const segs = (r.rate_segments || []).map(s => `
+    <div class="ac-seg-item">
+      <div class="r">${cmPct(s.rate)}</div>
+      <div class="m">${cmNum(s.orders)} order${s.orders !== 1 ? 's' : ''} \u00B7 ${cmMoney(s.commission)}<br>${cmDay(s.from)} \u2192 ${cmDay(s.to)}</div>
+    </div>`).join('');
+  const moves = (r.level_changes || []).length
+    ? (r.level_changes || []).slice(0, 6).map(c => `<div class="m" style="font-size:.6rem;color:var(--muted);margin-top:.35rem">${cmDay(c.occurred_at)} \u00B7 ${esc(String(c.direction || '').toUpperCase())}${c.reason_code ? ` \u00B7 ${esc(c.reason_code.replace(/_/g, ' ').toLowerCase())}` : ''}</div>`).join('')
+    : '<div class="m" style="font-size:.6rem;color:var(--faint)">No level moves recorded in the comparison window.</div>';
+  return `<tr class="ac-xrow" onclick="event.stopPropagation()"><td colspan="13"><div class="ac-xbody">
+    <div style="font-size:.5rem;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:.7rem">What paid this \u2014 ${r.frozen_only ? 'every order carries its own frozen rate' : 'some orders had to be priced at today\u2019s rate'}</div>
+    <div class="ac-seg-list">${segs || '<div class="ac-seg-item"><div class="m">No orders in this window.</div></div>'}</div>
+    <div class="ac-kv">
+      <div><div class="k">Earned</div><div class="v">${cmMoney(r.earned)}</div></div>
+      <div><div class="k">Cancelled</div><div class="v">${cmNum(r.cancelled)}</div></div>
+      <div><div class="k">Best bucket</div><div class="v">${r.best_bucket ? esc(r.best_bucket.bucket) + ' \u00B7 ' + cmMoney(r.best_bucket.commission) : '—'}</div></div>
+      <div><div class="k">Ladder at their level</div><div class="v">${cmPct(r.ladder_rate)}${r.rate_pinned_pct != null ? ` <span class="ac-src pinned">pinned ${cmPct(r.rate_pinned_pct)}</span>` : ''}</div></div>
+      <div><div class="k">Previous window</div><div class="v">${r.prev_commission == null ? '—' : cmMoney(r.prev_commission)} <span class="ac-src">${r.prev_orders == null ? 'not compared' : cmNum(r.prev_orders) + ' orders'}</span></div></div>
+    </div>
+    ${r.rate_note ? `<div class="m" style="font-size:.62rem;color:var(--text-2);margin-top:.9rem">Pin note: ${esc(r.rate_note)}</div>` : ''}
+    <div style="margin-top:1rem"><span style="font-size:.5rem;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:700">Level history</span>${moves}</div>
+    <div style="display:flex;gap:.5rem;margin-top:1.1rem">
+      <button type="button" class="ah-btn ah-btn-sm" onclick="openAthleteDrawer(${r.id})">Open athlete</button>
+      <button type="button" class="ah-btn ah-btn-sm ah-btn-outline" onclick="cmOnly(${r.id})">Isolate</button>
+    </div>
+  </div></td></tr>`;
+}
+
+function cmToggle(id) {
+  if (CM.open.has(id)) CM.open.delete(id); else CM.open.add(id);
+  cmRenderTable(cmFiltered());
+}
+
+function cmOnly(id) {
+  const row = ((CM.data || {}).rows || []).find(r => r.id === id);
+  if (!row) return;
+  CM.search = row.name || '';
+  document.getElementById('cmSearch').value = CM.search;
+  CM.open.add(id);
+  CM.page = 1;
+  cmRenderTable(cmFiltered());
+}
+
+function cmJump(id) {
+  CM.open.add(id);
+  const rows = cmFiltered();
+  const i = rows.findIndex(r => r.id === id);
+  if (i >= 0) CM.page = Math.floor(i / CM.size) + 1;
+  cmRenderTable(rows);
+  const tr = document.querySelector(`#cmTable tr[data-cm-row="${id}"]`);
+  if (tr) tr.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function cmPage(n) {
+  CM.page = Math.max(1, n);
+  cmRenderTable(cmFiltered());
+  document.querySelector('.ah-content')?.scrollTo?.({ top: 0, behavior: 'smooth' });
+}
+
+function cmSetSize(v) {
+  CM.size = Number(v) || 25;
+  CM.page = 1;
+  cmRenderTable(cmFiltered());
+}
+
+// Export the filtered rows in the filtered order — what is on screen is what lands
+// in the file, which is the only contract an operator can check by eye.
+function cmExport() {
+  const rows = cmFiltered();
+  if (!rows.length) { showToast('Nothing to export', 'error'); return; }
+  const w = (CM.data || {}).window || {};
+  const head = ['Rank', 'Athlete', 'Athlete No', 'Handle', 'Status', 'Level', 'Rate %', 'Rate source', 'Rate since',
+    'Orders', 'Self orders', 'Net value', 'Commission', 'Earned', 'Pending', 'Paid', 'Reversed', 'Blended %', 'Avg order', 'Prev window', 'Delta %', 'Rates in window'];
+  const cell = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const body = rows.map((r, i) => [
+    i + 1, r.name, r.athlete_no, r.instagram_handle, r.athlete_status, r.level_name, r.rate,
+    CM_SRC_LABEL[r.rate_source] || r.rate_source, r.rate_since ? cmDay(r.rate_since) : '',
+    r.orders, r.self_orders, r.revenue, r.commission, r.earned, r.pending, r.paid, r.reversed,
+    r.blended_rate, r.avg_order_value, r.prev_commission, r.delta_pct,
+    (r.rate_segments || []).map(s => `${s.rate}% x${s.orders}`).join(' + ')
+  ].map(cell).join(','));
+  const meta = `# ${w.label || 'window'} (${w.bucket} buckets, ${w.days} days), IST, exported ${new Date().toLocaleString('en-IN')}`;
+  const blob = new Blob([meta + '\n' + head.map(cell).join(',') + '\n' + body.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `commissions-${(w.from || '').slice(0, 10)}_${(w.to || '').slice(0, 10)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  showToast(rows.length + ' rows exported', 'success');
+}
+
+function cmBind() {
+  const seg = document.getElementById('cmPeriodSeg');
+  seg.addEventListener('click', e => {
+    const b = e.target.closest('button[data-period]');
+    if (!b) return;
+    seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    CM.period = b.dataset.period;
+    document.getElementById('cmCustom').hidden = CM.period !== 'custom';
+    if (CM.period === 'custom') cmSuggestCustom();
+    else cmLoad(true);
+  });
+  const bs = document.getElementById('cmBucketSeg');
+  bs.addEventListener('click', e => {
+    const b = e.target.closest('button[data-bucket]');
+    if (!b) return;
+    bs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    CM.bucket = b.dataset.bucket;
+    cmLoad(true);
+  });
+  // The window the operator is looking at defaults to the last 30 days, so the
+  // custom picker starts somewhere useful instead of blank.
+  document.getElementById('cmFrom').addEventListener('change', () => cmLoad(true));
+  document.getElementById('cmTo').addEventListener('change', () => cmLoad(true));
+
+  let deb;
+  document.getElementById('cmSearch').addEventListener('input', e => {
+    clearTimeout(deb);
+    // 180ms: the whole population is already in memory, so the only cost is a
+    // re-render — but typing "sh" then "ar" should not repaint the table twice.
+    deb = setTimeout(() => { CM.search = e.target.value; CM.page = 1; cmRenderTable(cmFiltered()); }, 180);
+  });
+  [['cmLevel', 'level'], ['cmStatus', 'status'], ['cmSource', 'source'], ['cmChange', 'change'], ['cmEarning', 'earning'], ['cmMin', 'min']] .forEach(([id, key]) => {
+    document.getElementById(id).addEventListener('change', e => { CM[key] = e.target.value; CM.page = 1; cmRender(); });
+  });
+
+  document.querySelectorAll('.ac-table th[data-cm-sort]').forEach(th => {
+    th.addEventListener('click', () => {
+      const k = th.dataset.cmSort;
+      if (CM.sort === k) CM.dir = -CM.dir; else { CM.sort = k; CM.dir = (k === 'name') ? 1 : -1; }
+      CM.page = 1;
+      document.querySelectorAll('.ac-table th').forEach(h => { h.classList.remove('on'); const c = h.querySelector('.caret'); if (c) c.remove(); });
+      th.classList.add('on');
+      th.insertAdjacentHTML('beforeend', `<span class="caret">${CM.dir > 0 ? '\u25B2' : '\u25BC'}</span>`);
+      cmRenderTable(cmFiltered());
+    });
+  });
+}
+
+function cmSuggestCustom() {
+  const f = document.getElementById('cmFrom'), t = document.getElementById('cmTo');
+  if (f.value) return;
+  const to = new Date(); const from = new Date(to.getTime() - 29 * 86400000);
+  const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  f.value = iso(from); t.value = iso(to);
+  cmLoad(true);
+}
+
+document.addEventListener('DOMContentLoaded', () => { if (document.getElementById('cmPeriodSeg')) cmBind(); });
+
 // ── Load gamification data on nav ──
 document.querySelectorAll('.ah-nav-item').forEach(item => {
   item.addEventListener('click', () => {
@@ -2969,6 +3628,7 @@ document.querySelectorAll('.ah-nav-item').forEach(item => {
     if (sec === 'product-requests') loadProductRequests();
     if (sec === 'shop') loadShopAdmin();
     if (sec === 'config') loadAllConfig();
+    if (sec === 'commissions') cmLoad();
   });
 });
 
@@ -3232,6 +3892,7 @@ async function postAthleteCommission(id, pct, reason) {
     if (!data.success) { showToast(data.error || 'Failed', 'error'); return; }
 
     showToast(pct === null ? 'Athlete follows the level rate' : 'Pinned at ' + pct + '% per order', 'success');
+    cmMarkStale();
     await refreshData();
     const fresh = athletes.find(x => x.id === id);
     if (fresh && selectedOverrideAthlete && selectedOverrideAthlete.id === id) {
@@ -3472,7 +4133,11 @@ async function saveLevelCommissions() {
     headers: { ...ah(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ levels })
   });
-  return res.json();
+  const payload = await res.json();
+  // The ladder feeds the "rate" column on the Commissions tab, so its cached read
+  // is dropped here. Past payouts do not move — only the headline rate does.
+  if (payload && payload.success) cmMarkStale();
+  return payload;
 }
 
 function renderConfigBadges(badges) {
