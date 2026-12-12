@@ -7647,6 +7647,437 @@ app.post('/api/track-order', async (req, res) => {
     }
 });
 
+// ==================== PINCODE DELIVERY CHECK (storefront widget) ====================
+//
+// Customer-facing "when can I get this / is COD available" lookup. Probe order
+// mirrors what dispatch actually does: Shiprocket first (the only source that
+// returns a per-courier delivery date), then the Delhivery pin-code master,
+// then our direct Ekart account.
+//
+// The Ekart leg is the reason this exists. A pincode that ONLY direct Ekart
+// covers still ships, but never on COD — Ekart cannot revise a COD amount once
+// the package is booked, so those pincodes are exported into GoKwik's hide-COD
+// payment rules instead of being promised cash collection at checkout.
+//
+// Payload shapes verified against the live APIs (Dec 2026):
+//   Shiprocket GET /courier/serviceability/ → data.available_courier_companies[]
+//     { courier_name, cod: 1|0, etd: "Dec 19, 2026", estimated_delivery_days,
+//       blocked, rate } — no cover means data comes back empty with a message
+//     like "No courier service available between 123001 and 999999".
+//   Delhivery GET /c/api/pin-codes/json/?filter_codes= → delivery_codes[0].postal_code
+//     { cod|cash|pre_paid|pickup: "Y"|"N", city, state_code, is_oda } — no ETA.
+//   Ekart GET /api/v2/serviceability/{pin} →
+//     { status, remark, details: { cod, max_cod_amount, forward_drop, city, state } }
+//     — no ETA.
+
+const DELIVERY_CHECK_IST = 'Asia/Kolkata';
+const DELIVERY_CHECK_CACHE_MAX = 5000;
+// Apparel ships at well under 1kg and Shiprocket's ETD grid does not move between
+// 500g and 1kg, so one fixed probe weight keeps the cache meaningful.
+const DELIVERY_CHECK_PROBE_WEIGHT_KG = 0.5;
+const _deliveryCheckCache = new Map();
+const _deliveryCheckInflight = new Map();
+// A missing/late-arriving table must cost one probe, not a write per request.
+let _deliveryWritesBroken = false;
+let _deliveryWritesRetryAt = 0;
+
+function normalizePincode(value) {
+    const digits = String(value == null ? '' : value).replace(/\D/g, '');
+    return /^\d{6}$/.test(digits) ? digits : null;
+}
+
+function isEkartCourier(name) {
+    return /ekart/i.test(String(name || ''));
+}
+
+// Shiprocket renders ETDs as "Dec 19, 2026"; some payloads use ISO or dd/mm/yy.
+function parseCarrierEtd(value) {
+    if (!value) return null;
+    const direct = new Date(value);
+    if (!isNaN(direct.getTime()) && /\d{4}/.test(String(value))) return direct;
+    const m = String(value).match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/);
+    if (!m) return null;
+    const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+    const parsed = new Date(`${year}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
+    return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function istDateKey(date) {
+    if (!date) return null;
+    return new Intl.DateTimeFormat('en-CA', { timeZone: DELIVERY_CHECK_IST }).format(date);
+}
+
+function istDateLabel(date) {
+    if (!date) return null;
+    return new Intl.DateTimeFormat('en-IN', {
+        timeZone: DELIVERY_CHECK_IST, weekday: 'short', day: 'numeric', month: 'short'
+    }).format(date).replace(/,/g, '');
+}
+
+function istDaysFromNow(days) {
+    return new Date(Date.now() + Math.max(1, Number(days) || 1) * 86400000);
+}
+
+// Shiprocket needs our pickup pin. warehouse_location is re-synced from Shiprocket
+// and has been observed losing its pin, so the Ekart warehouse pin is the fallback.
+async function resolvePickupPincode() {
+    const warehouse = await getSetting('warehouse_location', null);
+    const fromSetting = normalizePincode((warehouse && (warehouse.pin_code || warehouse.pincode || warehouse.delivery_pincode)) || '');
+    if (fromSetting) return fromSetting;
+    return normalizePincode(process.env.EKART_PICKUP_PINCODE) || '123001';
+}
+
+async function probeShiprocketCover(pin, options) {
+    if (!process.env.SHIPROCKET_EMAIL || !process.env.SHIPROCKET_PASSWORD) {
+        return { error: 'Shiprocket not configured' };
+    }
+    try {
+        const pickup = await resolvePickupPincode();
+        const query = new URLSearchParams({
+            pickup_postcode: pickup,
+            delivery_postcode: pin,
+            weight: String(options.weightKg || DELIVERY_CHECK_PROBE_WEIGHT_KG),
+            // Always probe with cod=1: it returns the superset of couriers, and the
+            // per-courier cod flag is what the verdict needs. cod=0 would hide them.
+            cod: '1',
+            declared_value: String(options.declaredValue || 500)
+        });
+        const payload = await shiprocketAPI(`/courier/serviceability/?${query.toString()}`, { method: 'GET' }, 1);
+        const couriers = ((payload && payload.data && payload.data.available_courier_companies) || []);
+        return { couriers, message: (payload && payload.message) || null };
+    } catch (error) {
+        return { error: error.message };
+    }
+}
+
+// The pin-code master lives under /c/api, which the shared delhiveryAPI helper
+// (prefix /api) cannot reach, so it gets its own breaker-wrapped fetch.
+async function probeDelhiveryCover(pin) {
+    if (!process.env.DELHIVERY_API_KEY) return { error: 'Delhivery not configured' };
+    const base = (process.env.DELHIVERY_BASE_URL || 'https://track.delhivery.com').replace(/\/+$/, '');
+    try {
+        const payload = await getBreaker('delhivery', 'read', 'pincodeLookup', fn => fn()).fire(async () => {
+            const response = await fetchWithRetry(`${base}/c/api/pin-codes/json/?filter_codes=${pin}`, {
+                headers: {
+                    'Authorization': `Token ${process.env.DELHIVERY_API_KEY}`,
+                    'Accept': 'application/json'
+                }
+            }, 1, 500, 15000);
+            if (!response.ok) {
+                const error = new Error(`Delhivery pincode lookup: ${response.status}`);
+                error.service = 'delhivery';
+                error.mutationClass = 'READ';
+                throw error;
+            }
+            return response.json();
+        });
+        const entry = (((payload || {}).delivery_codes || [])[0] || {}).postal_code;
+        return entry ? { entry } : { notServiceable: true };
+    } catch (error) {
+        return { error: error.message };
+    }
+}
+
+async function probeEkartCover(pin) {
+    if (!ekartConfigured()) return { error: 'Ekart not configured' };
+    try {
+        return { result: await ekartAPI(`/api/v2/serviceability/${encodeURIComponent(pin)}`) };
+    } catch (error) {
+        return { error: error.message };
+    }
+}
+
+// Turns the three probe results into the one verdict the widget renders.
+async function buildDeliveryVerdict(pin, options) {
+    const [defaultTat, odaExtra, blockEkartCod, blockShiprocketEkartOnly] = await Promise.all([
+        getSetting('delivery_check_default_tat_days', 5),
+        getSetting('delivery_check_oda_extra_days', 2),
+        getSetting('delivery_check_block_cod_on_ekart_only', true),
+        getSetting('delivery_check_block_cod_when_shiprocket_ekart_only', false)
+    ]);
+    const failures = [];
+    const verdict = {
+        pincode: pin,
+        serviceable: false,
+        codAvailable: false,
+        source: 'none',
+        etaDate: null,
+        etaLabel: null,
+        days: null,
+        city: null,
+        state: null,
+        carriers: [],
+        allCouriersEkart: false,
+        maxCodAmount: null,
+        reason: null,
+        message: '',
+        codMessage: '',
+        checkedAt: new Date().toISOString()
+    };
+
+    // A no-ETA source (Delhivery / Ekart) gets the store default TAT, plus the ODA
+    // surcharge when the pin is flagged outside-delivery-area.
+    const fillFallbackEta = (extraDays) => {
+        const tat = Math.max(1, parseInt(defaultTat, 10) || 5) + Math.max(0, parseInt(extraDays, 10) || 0);
+        const eta = istDaysFromNow(tat);
+        verdict.etaDate = istDateKey(eta);
+        verdict.etaLabel = istDateLabel(eta);
+        verdict.days = tat;
+    };
+
+    // ── 1. Shiprocket ───────────────────────────────────────────────────────────
+    const shiprocket = await probeShiprocketCover(pin, options);
+    if (shiprocket.error) failures.push(`shiprocket: ${shiprocket.error}`);
+    const couriers = (shiprocket.couriers || []).filter(c => Number(c.blocked) !== 1);
+    const courierNames = [...new Set(couriers.map(c => c.courier_name).filter(Boolean))];
+    const codCapable = couriers.filter(c => Number(c.cod) === 1);
+    const nonEkartCod = codCapable.filter(c => !isEkartCourier(c.courier_name));
+
+    if (couriers.length > 0) {
+        verdict.serviceable = true;
+        verdict.source = 'shiprocket';
+        verdict.carriers = courierNames;
+        verdict.allCouriersEkart = courierNames.length > 0 && courierNames.every(isEkartCourier);
+
+        const etds = couriers.map(c => parseCarrierEtd(c.etd)).filter(Boolean).sort((a, b) => a - b);
+        const dayVals = couriers.map(c => parseInt(c.estimated_delivery_days, 10)).filter(n => n > 0);
+        if (etds.length) {
+            verdict.etaDate = istDateKey(etds[0]);
+            verdict.etaLabel = istDateLabel(etds[0]);
+            verdict.days = dayVals.length
+                ? Math.min(...dayVals)
+                : Math.max(1, Math.round((etds[0].getTime() - Date.now()) / 86400000));
+        } else {
+            fillFallbackEta(dayVals.length ? Math.min(...dayVals) : 0);
+        }
+
+        const location = couriers.find(c => c.city || c.state);
+        if (location) {
+            verdict.city = location.city || null;
+            verdict.state = location.state || null;
+        }
+
+        // Default rule: Shiprocket cover means COD stays on. The stricter variant
+        // (every COD-capable courier is Ekart) is one setting away, no deploy.
+        const codCoveredByShiprocket = blockShiprocketEkartOnly
+            ? nonEkartCod.length > 0
+            : codCapable.length > 0;
+        if (codCoveredByShiprocket) {
+            verdict.codAvailable = true;
+            return finalizeVerdict(verdict, failures);
+        }
+    }
+
+    // ── 2. Delhivery (direct) ───────────────────────────────────────────────────
+    const delhivery = await probeDelhiveryCover(pin);
+    if (delhivery.error) failures.push(`delhivery: ${delhivery.error}`);
+    const dhEntry = delhivery.entry || null;
+    const dhCovers = Boolean(dhEntry && dhEntry.pre_paid === 'Y');
+    const dhCod = Boolean(dhEntry && (dhEntry.cod === 'Y' || dhEntry.cash === 'Y'));
+
+    if (dhCovers) {
+        if (!verdict.serviceable) {
+            verdict.serviceable = true;
+            verdict.source = 'delhivery';
+            verdict.carriers = ['Delhivery'];
+            verdict.city = dhEntry.city || null;
+            verdict.state = dhEntry.state_code || null;
+            fillFallbackEta(dhEntry.is_oda === 'Y' ? odaExtra : 0);
+        } else if (verdict.carriers.indexOf('Delhivery') === -1) {
+            verdict.carriers.push('Delhivery');
+        }
+        // Shiprocket returned only prepaid couriers (or nothing) — Delhivery's own
+        // COD flag settles it.
+        if (dhCod) {
+            verdict.codAvailable = true;
+            if (dhEntry.max_amount > 0) verdict.maxCodAmount = Number(dhEntry.max_amount);
+            return finalizeVerdict(verdict, failures);
+        }
+    }
+
+    // ── 3. Ekart (direct) ───────────────────────────────────────────────────────
+    const ekart = await probeEkartCover(pin);
+    if (ekart.error) failures.push(`ekart: ${ekart.error}`);
+    const ek = (ekart.result || {});
+    const ekDetails = ek.details || {};
+    const ekCovers = ek.status === true && ekDetails.forward_drop !== false;
+
+    if (ekCovers) {
+        if (!verdict.serviceable) {
+            // The Ekart-only case: deliverable, but COD must stay off.
+            verdict.serviceable = true;
+            verdict.source = 'ekart';
+            verdict.carriers = ['Ekart'];
+            verdict.city = ekDetails.city || null;
+            verdict.state = ekDetails.state || null;
+            // No carrier ETA on either fallback leg, and an Ekart-only pin runs a
+            // couple of days slower than the pincodes the aggregators quote.
+            fillFallbackEta(2);
+        } else if (verdict.carriers.indexOf('Ekart') === -1) {
+            verdict.carriers.push('Ekart');
+        }
+        verdict.maxCodAmount = ekDetails.max_cod_amount ? Number(ekDetails.max_cod_amount) : verdict.maxCodAmount;
+        verdict.codAvailable = blockEkartCod ? false : Boolean(ekDetails.cod);
+        if (!verdict.codAvailable && verdict.source === 'ekart') {
+            verdict.reason = 'ekart_only';
+        }
+        return finalizeVerdict(verdict, failures);
+    }
+
+    return finalizeVerdict(verdict, failures);
+}
+
+// Single place that turns a verdict into the customer-facing copy, so wording
+// changes never need a theme upload.
+function finalizeVerdict(verdict, failures) {
+    const place = verdict.city ? ` to ${verdict.city}` : '';
+    if (!verdict.serviceable) {
+        verdict.message = `We don't deliver${place} to ${verdict.pincode} yet.`;
+        verdict.codMessage = '';
+    } else if (verdict.etaLabel) {
+        verdict.message = `Delivery by ${verdict.etaLabel}${place}`;
+    } else {
+        verdict.message = `Deliverable to ${verdict.pincode}`;
+    }
+    if (verdict.serviceable) {
+        verdict.codMessage = verdict.codAvailable
+            ? 'Cash on Delivery available'
+            : (verdict.reason === 'ekart_only'
+                ? 'COD unavailable here — this pincode is served by Ekart only'
+                : 'COD unavailable here — please pay online');
+    }
+    verdict.degraded = failures.length > 0;
+    if (failures.length) verdict.probeFailures = failures;
+    return verdict;
+}
+
+function pruneDeliveryCache(ttlMs) {
+    const now = Date.now();
+    for (const [key, row] of _deliveryCheckCache) {
+        if (now - row.at > ttlMs) _deliveryCheckCache.delete(key);
+    }
+    // Still over the cap: drop oldest first (Map iterates in insertion order).
+    while (_deliveryCheckCache.size > DELIVERY_CHECK_CACHE_MAX) {
+        const oldest = _deliveryCheckCache.keys().next().value;
+        if (oldest === undefined) break;
+        _deliveryCheckCache.delete(oldest);
+    }
+}
+
+// Best-effort journal of every verdict — this table is what the GoKwik hide-COD
+// export is built from. Never allowed to fail the customer's check.
+async function persistDeliveryCheck(verdict) {
+    if (_deliveryWritesBroken && Date.now() < _deliveryWritesRetryAt) return;
+    try {
+        const { error } = await supabase.from('pincode_delivery_checks').upsert({
+            pincode: verdict.pincode,
+            serviceable: verdict.serviceable,
+            cod_available: verdict.codAvailable,
+            source: verdict.source,
+            city: verdict.city,
+            state: verdict.state,
+            eta_date: verdict.etaDate,
+            eta_days: verdict.days,
+            carriers: verdict.carriers,
+            reason: verdict.reason || null,
+            last_checked_at: verdict.checkedAt
+        }, { onConflict: 'pincode' });
+        if (error) throw error;
+        _deliveryWritesBroken = false;
+    } catch (error) {
+        if (!_deliveryWritesBroken) {
+            console.warn(`[DeliveryCheck] persist disabled for 1h: ${error.message}`);
+        }
+        _deliveryWritesBroken = true;
+        _deliveryWritesRetryAt = Date.now() + 60 * 60 * 1000;
+    }
+}
+
+async function checkPincodeDelivery(rawPin, options = {}) {
+    const pin = normalizePincode(rawPin);
+    if (!pin) {
+        const error = new Error('Enter a valid 6-digit pincode');
+        error.code = 'INVALID_PINCODE';
+        error.status = 400;
+        throw error;
+    }
+
+    const cacheHours = Math.max(0.1, parseFloat(await getSetting('delivery_check_cache_hours', 6)) || 6);
+    const ttlMs = cacheHours * 60 * 60 * 1000;
+    // Weight/order value changes the courier mix, so cache per pin + value band.
+    const valueBand = Math.min(5, Math.floor((Number(options.declaredValue) || 0) / 2000));
+    const cacheKey = `${pin}:${valueBand}`;
+
+    if (!options.force) {
+        const hit = _deliveryCheckCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < ttlMs) {
+            return { ...hit.value, cached: true };
+        }
+        // Two shoppers on the same fresh pincode must not mean two carrier sweeps.
+        const inflight = _deliveryCheckInflight.get(cacheKey);
+        if (inflight) return inflight;
+    }
+
+    const run = (async () => {
+        try {
+            const verdict = await buildDeliveryVerdict(pin, options);
+            _deliveryCheckCache.set(cacheKey, { at: Date.now(), value: verdict });
+            pruneDeliveryCache(ttlMs);
+            persistDeliveryCheck(verdict);
+            return { ...verdict, cached: false };
+        } finally {
+            _deliveryCheckInflight.delete(cacheKey);
+        }
+    })();
+    _deliveryCheckInflight.set(cacheKey, run);
+    return run;
+}
+
+// 40 checks / 15 min per IP: a shopper retries a handful of pincodes, a scraper does not.
+const deliveryCheckLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 40,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: 'Too many delivery checks from this network, please try again in a few minutes.',
+    handler: rateLimitHandler,
+    skip: (req) => Boolean(req.headers.authorization && req.headers.authorization.startsWith('Bearer '))
+});
+
+async function handleDeliveryCheck(req, res, rawPin) {
+    if (await getSetting('delivery_check_enabled', true) === false) {
+        return res.status(503).json({ success: false, disabled: true, error: 'Delivery check is temporarily unavailable' });
+    }
+    const pin = normalizePincode(rawPin);
+    if (!pin) {
+        return res.status(400).json({ success: false, error: 'Enter a valid 6-digit pincode' });
+    }
+    try {
+        const declaredValue = Number(req.body && req.body.orderValue) || 0;
+        const verdict = await checkPincodeDelivery(pin, {
+            declaredValue,
+            force: req.query.force === '1'
+        });
+        res.json({ success: true, ...verdict });
+    } catch (error) {
+        console.error(`[DeliveryCheck] ${pin}: ${error.message}`);
+        res.status(error.status || 500).json({
+            success: false,
+            error: error.status === 400 ? error.message : 'Could not check this pincode right now. Please try again.'
+        });
+    }
+}
+
+// Public (storefront widget): POST /api/delivery/check { pincode, orderValue? }
+app.post('/api/delivery/check', deliveryCheckLimiter, (req, res) => {
+    handleDeliveryCheck(req, res, (req.body || {}).pincode);
+});
+
+// Public: GET /api/delivery/check/560008 — same answer, shareable/bookmarkable.
+app.get('/api/delivery/check/:pincode', deliveryCheckLimiter, (req, res) => {
+    handleDeliveryCheck(req, res, req.params.pincode);
+});
+
 // ==================== ADMIN ENDPOINTS ====================
 
 // ── Operator Accounts, Permissions & Activity Tracking ──
@@ -7685,6 +8116,8 @@ const PERMISSION_RULES = [
     { method: 'GET', pattern: /^\/api\/admin\/settings$/, perm: 'manage_settings', label: 'View Settings' },
     { method: 'POST', pattern: /^\/api\/admin\/settings$/, perm: 'manage_settings', label: 'Update Settings' },
     { method: 'GET', pattern: /^\/api\/admin\/shiprocket-locations$/, perm: 'manage_settings', label: 'View Pickup Locations' },
+    { method: 'GET', pattern: /^\/api\/admin\/delivery\/cod-restricted$/, perm: 'manage_settings', label: 'View No-COD Pincodes' },
+    { method: 'POST', pattern: /^\/api\/admin\/delivery\/bulk-check$/, perm: 'manage_settings', label: 'Bulk Delivery Check' },
     { method: 'GET', pattern: /^\/api\/admin\/sync-status$/, perm: 'manage_settings', label: 'View Sync Status' },
     { method: 'POST', pattern: /^\/api\/admin\/sync-status$/, perm: 'manage_settings', label: 'Update Sync Status' },
     { method: 'GET', pattern: /^\/api\/admin\/shopify-sync-status$/, perm: 'manage_settings', label: 'View Shopify Sync Status' },
@@ -8134,7 +8567,14 @@ app.get('/api/admin/settings', authenticateAdmin, async (req, res) => {
             carrier_mode_pickup: await getSetting('carrier_mode_pickup', null),
             carrier_mode_dispatch: await getSetting('carrier_mode_dispatch', null),
             // Legacy carrier mode (for backward compatibility)
-            carrier_mode: await getSetting('carrier_mode', 'shiprocket_with_fallback')
+            carrier_mode: await getSetting('carrier_mode', 'shiprocket_with_fallback'),
+            // Storefront pincode delivery check widget
+            delivery_check_enabled: await getSetting('delivery_check_enabled', true),
+            delivery_check_default_tat_days: await getSetting('delivery_check_default_tat_days', 5),
+            delivery_check_oda_extra_days: await getSetting('delivery_check_oda_extra_days', 2),
+            delivery_check_cache_hours: await getSetting('delivery_check_cache_hours', 6),
+            delivery_check_block_cod_on_ekart_only: await getSetting('delivery_check_block_cod_on_ekart_only', true),
+            delivery_check_block_cod_when_shiprocket_ekart_only: await getSetting('delivery_check_block_cod_when_shiprocket_ekart_only', false)
         };
         res.json(settings);
     } catch (error) {
@@ -8189,6 +8629,102 @@ app.post('/api/admin/settings', authenticateAdmin, async (req, res) => {
     } catch (error) {
         console.error('Update settings error:', error);
         res.status(500).json({ error: 'Failed to update settings' });
+    }
+});
+
+// ── Delivery checks: GoKwik hide-COD export & bulk probe ───────────────────────
+//
+// GoKwik hides COD through dashboard payment rules, not an API, so the deliverable
+// here is the pincode list itself: every pin that only direct Ekart covers. Seed it
+// with bulk-check against your COD-heavy pincodes, then paste the export into
+// Kwik Checkout → Settings → COD features → Shipping & Payment rules.
+
+// GET /api/admin/delivery/cod-restricted?format=json|text|csv&limit=
+app.get('/api/admin/delivery/cod-restricted', authenticateAdmin, async (req, res) => {
+    try {
+        // PostgREST caps a response at 1000 rows silently, so the limit is clamped
+        // there instead of pretending a bigger page is possible.
+        const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit, 10) || 1000));
+        const { data, error, count } = await supabase
+            .from('pincode_delivery_checks')
+            .select('pincode, city, state, eta_days, last_checked_at', { count: 'exact' })
+            .eq('serviceable', true)
+            .eq('cod_available', false)
+            .order('last_checked_at', { ascending: false })
+            .limit(limit);
+
+        if (error) throw error;
+        const rows = data || [];
+        const pincodes = rows.map(r => r.pincode);
+
+        if (req.query.format === 'text') {
+            res.set('Content-Type', 'text/plain; charset=utf-8');
+            return res.send(pincodes.join('\n'));
+        }
+        if (req.query.format === 'csv') {
+            res.set('Content-Type', 'text/csv');
+            res.set('Content-Disposition', 'attachment; filename="gokwik-no-cod-pincodes.csv"');
+            return res.send('pincode,city,state,eta_days,last_checked_at\n'
+                + rows.map(r => [r.pincode, r.city || '', r.state || '', r.eta_days ?? '', r.last_checked_at || ''].join(',')).join('\n'));
+        }
+        res.json({
+            success: true,
+            count: pincodes.length,
+            totalBlocked: count ?? pincodes.length,
+            truncated: pincodes.length >= limit,
+            pincodes,
+            pasteBlock: pincodes.join(', '),
+            rows
+        });
+    } catch (error) {
+        console.error('Cod restricted list error:', error);
+        res.status(500).json({
+            success: false,
+            error: /does not exist|relation .* pincode_delivery_checks/i.test(error.message)
+                ? 'pincode_delivery_checks table is missing — run supabase_migration_pincode_delivery_checks.sql in the Supabase SQL editor'
+                : 'Failed to read delivery checks'
+        });
+    }
+});
+
+// POST /api/admin/delivery/bulk-check { pincodes: ["123456", ...] | "123456,123457", force? }
+// Probes sequentially with a gap so a seeded sweep cannot trip carrier rate limits.
+app.post('/api/admin/delivery/bulk-check', authenticateAdmin, async (req, res) => {
+    try {
+        const raw = (req.body || {}).pincodes;
+        const list = (Array.isArray(raw) ? raw : String(raw || '').split(/[^0-9]+/))
+            .map(normalizePincode)
+            .filter(Boolean);
+        const pincodes = [...new Set(list)];
+        if (pincodes.length === 0) {
+            return res.status(400).json({ success: false, error: 'No valid 6-digit pincodes supplied' });
+        }
+        if (pincodes.length > 100) {
+            return res.status(400).json({ success: false, error: 'Maximum 100 pincodes per call', received: pincodes.length });
+        }
+
+        const force = Boolean((req.body || {}).force);
+        const results = [];
+        for (const pin of pincodes) {
+            try {
+                results.push(await checkPincodeDelivery(pin, { force }));
+            } catch (error) {
+                results.push({ pincode: pin, serviceable: false, codAvailable: false, source: 'none', error: error.message });
+            }
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+
+        res.json({
+            success: true,
+            checked: results.length,
+            deliverable: results.filter(r => r.serviceable).length,
+            codBlocked: results.filter(r => r.serviceable && !r.codAvailable).map(r => r.pincode),
+            notServiceable: results.filter(r => !r.serviceable).map(r => r.pincode),
+            results
+        });
+    } catch (error) {
+        console.error('Bulk delivery check error:', error);
+        res.status(500).json({ success: false, error: 'Bulk delivery check failed' });
     }
 });
 

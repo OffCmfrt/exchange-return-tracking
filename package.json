@@ -10,6 +10,7 @@
         "test:logger": "node test/testLogger.js",
         "test:health": "node test/testHealth.js",
         "test:commission": "node test/testCommission.js",
+        "test:delivery": "node test/testDeliveryCheck.js",
         "test:phase1": "node test/testRedact.js && node test/testLogger.js && node test/testHealth.js"
     },
     "keywords": [
