@@ -1117,10 +1117,37 @@ module.exports = function mountAthleteRoutes(app) {
       });
     } catch (err) {
       if (err instanceof otpService.OtpError) {
+        // A provider refusal is nobody's fault, but it reads to an athlete as a
+        // mistake they can retry away. The portal needs the difference: while
+        // SMS is down the answer is the Password tab, not another Send OTP tap.
+        // Which vendor failed and why stays in the log and the health route.
+        if (err.code === 'provider_error') {
+          console.error('[athlete-otp] send failed at the SMS provider:', err.detail || err.message);
+          return res.status(err.status).json({
+            error: 'Codes are not going out right now. Use the Password tab, or contact your manager.',
+            code: err.code,
+            hint: 'password'
+          });
+        }
         return res.status(err.status).json({ error: err.message, code: err.code });
       }
       console.error('[athlete-otp] send error:', err.message);
       res.status(500).json({ error: 'Could not send OTP. Please try again.' });
+    }
+  });
+
+  // ── SMS provider health (admin) ──
+  // When every OTP in the app stopped going out, the symptom was one generic
+  // 502 and the reason sat in instance logs nobody was reading, three days
+  // deep. This answers "is the sender up, which one is it, and what did it last
+  // say" without log access. Read-only, and it reports booleans and vendor
+  // messages only - never a key, a token or a phone number.
+  app.get('/api/athlete-admin/otp/health', authAdmin, async (req, res) => {
+    try {
+      res.json({ success: true, data: otpService.getOtpProviderHealth() });
+    } catch (err) {
+      console.error('[athlete-otp] health error:', err.message);
+      res.status(500).json({ error: 'Could not read provider health.' });
     }
   });
 

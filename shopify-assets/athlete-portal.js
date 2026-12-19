@@ -2615,8 +2615,13 @@ document.addEventListener('DOMContentLoaded',()=>{
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({phone})
       });
-      const data=await r.json();
-      if(!r.ok)throw new Error(data.error||'Failed to send OTP');
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok){
+        // Keep the machine-readable part: the portal behaves differently for a
+        // typo (retry) and for a dead SMS provider (offer the password door).
+        const e=new Error(data.error||'Failed to send OTP');
+        e.code=data.code;e.hint=data.hint;throw e;
+      }
       otpPhone=phone;
       dbg(`OTP sent via ${data.data?.via||'unknown'}`,'ok');
       $('otpStep1').style.display='none';
@@ -2647,6 +2652,21 @@ document.addEventListener('DOMContentLoaded',()=>{
     }catch(e){
       $('authError').textContent=e.message||'Could not send OTP';
       dbg(`OTP send failed: ${e.message}`,'err');
+      // hint=password means the sender itself refused, so no number of Send OTP
+      // taps will help. Put the other door under their thumb instead of
+      // leaving them on a dead end; the password pane needs no phone network.
+      if(e.hint==='password'&&$('tabPassword')){
+        const link=document.createElement('button');
+        link.type='button';
+        link.textContent='Use Password sign-in instead →';
+        link.style.cssText='display:block;margin-top:8px;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer;text-align:left';
+        link.onclick=()=>{
+          setAuthTab('password');
+          $('authError').textContent='Password sign-in does not need SMS. No password yet? Ask your manager to set one in the athlete console.';
+          if($('pwIdentifier'))$('pwIdentifier').focus();
+        };
+        $('authError').appendChild(link);
+      }
     }finally{
       btn.disabled=false;btn.textContent='Send OTP';
     }

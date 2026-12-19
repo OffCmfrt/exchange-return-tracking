@@ -2,15 +2,23 @@
 // Phone OTP Login Service (Renflair / Message Central VerifyNow + Shopify
 // classic accounts)
 //
-// Providers (first configured wins):
+// Providers, tried as a chain (preference order, each one gets a turn):
 //   1. Renflair (sms.renflair.in) - we generate the OTP locally, Renflair
 //      only delivers it: GET /V1.php?API={key}&PHONE={phone}&OTP={otp}
 //      -> { status: "SUCCESS" }. Verify compares against our own store.
 //   2. Message Central VerifyNow (cpaas.messagecentral.com) - they generate
-//      and verify the OTP; automatic fallback when RENFLAIR_API_KEY is unset.
+//      and verify the OTP.
 //   Both routes deliver in India WITHOUT DLT registration. (MSG91 and
 //   2factor.in were dropped: their local SMS routes require paid DLT
 //   registration before any SMS delivers in India.)
+//
+// The chain matters: these accounts die silently - an exhausted prepaid balance
+// or a stale console token changes nothing in the code and everything for the
+// customer. When only the first provider was ever tried, one dead account took
+// the storefront login and the athlete portal down together, and the only clue
+// was a generic 502. So a refused send falls through to the next configured
+// provider, and every attempt records a classification that
+// getOtpProviderHealth() exposes to the admin console.
 //
 // VerifyNow API contract (v3, per the official onboarding guide):
 //   send:   POST /verification/v3/send?countryCode=91&customerId&flowType=SMS&type=OTP&mobileNumber&otpLength
@@ -128,6 +136,14 @@ function isVerifyNowConfigured() {
         (process.env.MC_AUTH_TOKEN || (process.env.MC_PASSWORD && process.env.MC_ACCOUNT_EMAIL)));
 }
 
+// True when a token can still be MINTED (the password exchange), as opposed to
+// only being pasted from the console. A static MC_AUTH_TOKEN cannot be
+// refreshed by code, so an expired one is an operator action - the health
+// report has to tell those two cases apart.
+function canFetchToken() {
+    return !!(process.env.MC_CUSTOMER_ID && process.env.MC_PASSWORD && process.env.MC_ACCOUNT_EMAIL);
+}
+
 function mcBase() {
     return process.env.MC_BASE_URL || 'https://cpaas.messagecentral.com';
 }
@@ -140,6 +156,83 @@ function renflairBase() {
     return process.env.RENFLAIR_BASE_URL || 'https://sms.renflair.in';
 }
 
+// ------------------------------ provider health ------------------------------
+
+// Counters and the last refusal per provider, in memory like the OTP store (a
+// restart clears them; the point is answering "is it broken right now" without
+// shell access to the instance). No phone numbers and no credentials in here.
+const providerHealth = {
+    renflair: { attempts: 0, sent: 0, failures: 0, lastAttemptAt: null, lastOkAt: null, lastCode: null, lastDetail: null },
+    verifynow: { attempts: 0, sent: 0, failures: 0, lastAttemptAt: null, lastOkAt: null, lastCode: null, lastDetail: null }
+};
+
+// Most recent all-providers-failed summary, so the console can show what the
+// last athlete saw without tailing logs.
+let lastSendFailure = null;
+
+// Provider chatter clipped to something safe to store and display: the request
+// URLs carry the API key, so only status lines and vendor messages come here.
+function clip(value, max = 160) {
+    return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+// Map a provider answer onto one of a few actionable codes. 'auth_expired' and
+// 'out_of_credit' both mean "an operator has to do something", which is the
+// distinction that took three days to find last time.
+function classifyFailure(status, message) {
+    const text = String(message || '').toLowerCase();
+    if (status === 401 || status === 403 || /(token|auth|unauthor|credential|api key)/.test(text)) {
+        return 'auth_expired';
+    }
+    if (/(balance|credit|insufficient|exhaust|quota|prepaid)/.test(text)) return 'out_of_credit';
+    if (/(rate|too many|throttl|limit)/.test(text)) return 'rate_limited';
+    if (/(invalid|not registered|dlt|template|sender|blacklist)/.test(text)) return 'rejected_input';
+    return 'rejected';
+}
+
+function noteProvider(provider, ok, code, detail) {
+    const record = providerHealth[provider];
+    if (!record) return;
+    record.attempts += 1;
+    record.lastAttemptAt = new Date().toISOString();
+    if (ok) {
+        record.sent += 1;
+        record.lastOkAt = record.lastAttemptAt;
+        record.lastCode = null;
+        record.lastDetail = null;
+    } else {
+        record.failures += 1;
+        record.lastCode = code || 'rejected';
+        record.lastDetail = clip(detail);
+    }
+}
+
+function getOtpProviderHealth() {
+    return {
+        // What a send would try, in order. Empty means dev mode: codes are
+        // generated and logged, never delivered.
+        chain: [isRenflairConfigured() && 'renflair', isVerifyNowConfigured() && 'verifynow'].filter(Boolean),
+        fallbackConfigured: isRenflairConfigured() && isVerifyNowConfigured(),
+        lastSendFailure,
+        providers: {
+            renflair: Object.assign({ configured: isRenflairConfigured() }, providerHealth.renflair),
+            verifynow: Object.assign({
+                configured: isVerifyNowConfigured(),
+                // Static console token only: an expired one needs a new one
+                // pasted into Render, code cannot recover it.
+                token_refreshable: canFetchToken()
+            }, providerHealth.verifynow)
+        },
+        credentials: {
+            RENFLAIR_API_KEY: !!process.env.RENFLAIR_API_KEY,
+            MC_CUSTOMER_ID: !!process.env.MC_CUSTOMER_ID,
+            MC_AUTH_TOKEN: !!process.env.MC_AUTH_TOKEN,
+            MC_PASSWORD: !!process.env.MC_PASSWORD,
+            MC_ACCOUNT_EMAIL: !!process.env.MC_ACCOUNT_EMAIL
+        }
+    };
+}
+
 // ------------------------------ Renflair -------------------------------------
 
 // Renflair only delivers the SMS; we generate and verify the OTP ourselves.
@@ -149,6 +242,7 @@ function renflairBase() {
 // logged, so a format rejection is diagnosable in a single request.
 async function sendRenflairSms(phone, otp) {
     let lastBody = null;
+    let last = { ok: false, code: 'unreachable', detail: 'no attempt made' };
     for (const phoneFormat of [phone.substring(2), phone]) {
         const url = `${renflairBase()}/V1.php?API=${encodeURIComponent(process.env.RENFLAIR_API_KEY)}` +
             `&PHONE=${encodeURIComponent(phoneFormat)}&OTP=${encodeURIComponent(otp)}`;
@@ -157,6 +251,7 @@ async function sendRenflairSms(phone, otp) {
             response = await fetch(url, { signal: AbortSignal.timeout(15000) });
         } catch (err) {
             console.error(`[OTP] Renflair send request failed (PHONE=${phoneFormat}):`, err.message);
+            last = { ok: false, code: 'unreachable', detail: err.message };
             continue;
         }
         let data = null;
@@ -164,11 +259,20 @@ async function sendRenflairSms(phone, otp) {
         lastBody = data;
         console.log(`[OTP] Renflair send response (PHONE=${phoneFormat}) | status: ${response.status} | body: ${JSON.stringify(data)}`);
         if (response.status === 200 && data && String(data.status).toUpperCase() === 'SUCCESS') {
-            return true;
+            return { ok: true };
         }
+        // The vendor answers 200 with {status:"FAILED",message:"..."} for
+        // everything from a dead key to an empty balance, so the message is the
+        // whole diagnosis and must survive into the health report.
+        const vendorMessage = (data && (data.message || data.status)) || '';
+        last = {
+            ok: false,
+            code: classifyFailure(response.status, vendorMessage),
+            detail: `HTTP ${response.status} ${vendorMessage}`
+        };
     }
-    console.error(`[OTP] Renflair send failed for +${phone} | last body: ${JSON.stringify(lastBody)}`);
-    return false;
+    console.error(`[OTP] Renflair send failed for +${phone} | ${last.code}: ${last.detail} | last body: ${JSON.stringify(lastBody)}`);
+    return last;
 }
 
 // ------------------------------ Message Central ------------------------------
@@ -237,22 +341,41 @@ async function sendOtp(phone) {
         }
     }
 
+    // Preference order, and every configured provider gets a turn. A refused
+    // send is not recorded against the number, so a fallback costs the athlete
+    // nothing but a few hundred milliseconds. The one accepted risk is a double
+    // SMS when a provider delivers and then answers wrongly (it reports a
+    // failure, the next provider sends again): the first code simply never
+    // reaches the store, because only the delivering provider's record is kept.
+    const chain = [];
+    if (isRenflairConfigured()) chain.push('renflair');
+    if (isVerifyNowConfigured()) chain.push('verifynow');
+    console.log(`[OTP] send request for +${phone} | chain: ${chain.join(' > ') || 'dev (no SMS credentials configured)'}`);
+
     let sessionId = null;
     let devOtp = null;
+    let via = null;
+    const attempts = [];
 
-    const provider = isRenflairConfigured() ? 'renflair'
-        : isVerifyNowConfigured() ? 'verifynow' : 'dev';
-    console.log(`[OTP] send request for +${phone} | provider: ${provider}`);
-
-    if (provider === 'renflair') {
-        // We generate the OTP; Renflair only delivers the SMS. Verification
-        // later compares against our own store (same as dev mode).
-        devOtp = String(crypto.randomInt(100000, 1000000));
-        if (!await sendRenflairSms(phone, devOtp)) {
-            throw new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
+    for (const provider of chain) {
+        if (provider === 'renflair') {
+            // We generate the OTP; Renflair only delivers the SMS. Verification
+            // later compares against our own store (same as dev mode).
+            const candidate = String(crypto.randomInt(100000, 1000000));
+            const result = await sendRenflairSms(phone, candidate);
+            attempts.push(result.ok ? 'renflair: accepted'
+                : `renflair: ${result.code}${result.detail ? ` (${clip(result.detail, 90)})` : ''}`);
+            if (result.ok) {
+                devOtp = candidate;
+                via = 'renflair';
+                noteProvider('renflair', true);
+                console.log(`[OTP] Renflair accepted send for +${phone}`);
+                break;
+            }
+            noteProvider('renflair', false, result.code, result.detail);
+            continue;
         }
-        console.log(`[OTP] Renflair accepted send for +${phone}`);
-    } else if (provider === 'verifynow') {
+
         // VerifyNow generates the OTP itself and returns a verificationId
         // that validateOtp needs later. mobileNumber is sent WITHOUT the
         // country code (countryCode is a separate param).
@@ -267,50 +390,70 @@ async function sendOtp(phone) {
         const url = `${mcBase()}/verification/v3/send?${params.toString()}`;
 
         let response;
+        let data = null;
         try {
             response = await fetch(url, {
                 method: 'POST',
                 headers: { authToken: await getAuthToken() },
                 signal: AbortSignal.timeout(15000)
             });
-        } catch (err) {
-            console.error('[OTP] VerifyNow send request failed:', err.message);
-            throw new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
-        }
+            try { data = await response.json(); } catch { /* non-JSON response */ }
 
-        let data = null;
-        try { data = await response.json(); } catch { /* non-JSON response */ }
-
-        // Token expired mid-flight (password-mode only - a static console
-        // token can't be refreshed): fetch a fresh one and retry the send
-        if ((response.status === 401 || response.status === 403) && !process.env.MC_AUTH_TOKEN) {
-            try {
+            // Token rejected mid-flight. The old guard skipped this retry
+            // whenever MC_AUTH_TOKEN was set, which is precisely the form that
+            // expires: as long as the password credentials exist too, a fresh
+            // token can still be minted and the send retried with it.
+            if ((response.status === 401 || response.status === 403) && canFetchToken()) {
+                console.warn('[OTP] VerifyNow rejected the cached token, minting a fresh one');
                 response = await fetch(url, {
                     method: 'POST',
                     headers: { authToken: await getAuthToken(true) },
                     signal: AbortSignal.timeout(15000)
                 });
                 try { data = await response.json(); } catch { /* non-JSON */ }
-            } catch (err) {
-                console.error('[OTP] VerifyNow send retry failed:', err.message);
-                throw new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
             }
+        } catch (err) {
+            console.error('[OTP] VerifyNow send request failed:', err.message);
+            attempts.push(`verifynow: unreachable (${clip(err.message, 90)})`);
+            noteProvider('verifynow', false, 'unreachable', err.message);
+            continue;
         }
 
-        const ok = response.status === 200 && !!data && data.message === 'SUCCESS' && data.data?.verificationId;
-        if (!ok) {
-            console.error('[OTP] VerifyNow send failed:', response.status, JSON.stringify(data));
-            throw new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
+        const accepted = response.status === 200 && !!data && data.message === 'SUCCESS' && data.data?.verificationId;
+        if (accepted) {
+            sessionId = data.data.verificationId;
+            via = 'verifynow';
+            noteProvider('verifynow', true);
+            attempts.push('verifynow: accepted');
+            console.log(`[OTP] VerifyNow accepted send for +${phone} | verificationId: ${sessionId}`);
+            break;
         }
-        sessionId = data.data.verificationId;
-        console.log(`[OTP] VerifyNow accepted send for +${phone} | verificationId: ${sessionId}`);
-    } else {
-        // Dev mode: no VerifyNow credentials - generate the OTP locally and log it.
-        devOtp = String(Math.floor(100000 + Math.random() * 900000));
-        console.log(`[OTP][DEV] OTP for +${phone}: ${devOtp}`);
+
+        const vendorMessage = (data && (data.message || data.error || (data.data && data.data.message))) || '';
+        const code = classifyFailure(response.status, vendorMessage);
+        console.error('[OTP] VerifyNow send failed:', response.status, JSON.stringify(data));
+        attempts.push(`verifynow: ${code} (HTTP ${response.status} ${clip(vendorMessage, 80)})`);
+        noteProvider('verifynow', false, code, `HTTP ${response.status} ${vendorMessage}`);
+    }
+
+    if (!via) {
+        if (!chain.length) {
+            // Dev mode: no provider credentials - generate the OTP locally and log it.
+            devOtp = String(Math.floor(100000 + Math.random() * 900000));
+            via = 'dev';
+            console.log(`[OTP][DEV] OTP for +${phone}: ${devOtp}`);
+        } else {
+            const summary = attempts.join(' | ');
+            console.error(`[OTP] no provider could send to +${phone} | ${summary}`);
+            lastSendFailure = { at: new Date().toISOString(), summary };
+            const err = new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
+            err.detail = summary;
+            throw err;
+        }
     }
 
     const record = existing || { sendTimes: [], attempts: 0 };
+    record.provider = via;
     record.sessionId = sessionId;
     record.otpHash = devOtp ? sha256(devOtp) : null;
     record.expiresAt = now + OTP_TTL_MS;
@@ -320,12 +463,12 @@ async function sendOtp(phone) {
     otpStore.set(phone, record);
 
     return {
-        via: provider,
+        via,
         expiresInSeconds: Math.round(OTP_TTL_MS / 1000),
         resendInSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
-        // Only expose the code in dev mode - in Renflair mode the OTP went
+        // Only expose the code in dev mode - over Renflair the OTP went
         // out by SMS and must never appear in the API response.
-        devOtp: provider === 'dev' && devOtp && process.env.NODE_ENV !== 'production' ? devOtp : undefined
+        devOtp: via === 'dev' && devOtp && process.env.NODE_ENV !== 'production' ? devOtp : undefined
     };
 }
 
@@ -344,8 +487,13 @@ async function verifyOtp(phone, otp) {
 
     let ok = false;
 
-    const provider = isRenflairConfigured() ? 'renflair'
-        : isVerifyNowConfigured() ? 'verifynow' : 'dev';
+    // Verify against the provider that actually DELIVERED the code. Reading the
+    // env again would be wrong the moment a send fell back: an OTP that left
+    // over Renflair is checked against our own hash, one that left over
+    // VerifyNow needs its verificationId, and confusing the two rejects every
+    // correct code. Records written before the chain existed fall back to env.
+    const provider = record.provider || (isRenflairConfigured() ? 'renflair'
+        : isVerifyNowConfigured() ? 'verifynow' : 'dev');
 
     if (provider === 'verifynow') {
         if (!record.sessionId) {
@@ -370,6 +518,14 @@ async function verifyOtp(phone, otp) {
                 headers: { authToken: await getAuthToken() },
                 signal: AbortSignal.timeout(15000)
             });
+            // Same stale-token self-heal as the send.
+            if ((response.status === 401 || response.status === 403) && canFetchToken()) {
+                response = await fetch(url, {
+                    method: 'GET',
+                    headers: { authToken: await getAuthToken(true) },
+                    signal: AbortSignal.timeout(15000)
+                });
+            }
         } catch (err) {
             console.error('[OTP] VerifyNow verify request failed:', err.message);
             throw new OtpError('provider_error', 'Could not verify OTP right now. Please try again.', 502);
@@ -911,5 +1067,6 @@ module.exports = {
     verifyOtp,
     issueStorefrontLogin,
     resolveRealEmail,
+    getOtpProviderHealth,
     OtpError
 };
