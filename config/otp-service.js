@@ -281,11 +281,28 @@ async function sendRenflairSms(phone, otp) {
 // so every OTP send doesn't burn an extra token call.
 let cachedToken = { value: null, expiresAt: 0 };
 
+// Flipped the first time the provider refuses the console token. While it is
+// false every call hands back MC_AUTH_TOKEN unchanged, which made a
+// forceRefresh retry useless: it re-sent the very string that was just refused.
+let mintedTokenPreferred = false;
+
+function distrustStaticToken() {
+    mintedTokenPreferred = true;
+}
+
 async function getAuthToken(forceRefresh = false) {
     // Preferred: the long-lived token issued by the console (API Credentials
     // page). No password exchange needed.
-    if (process.env.MC_AUTH_TOKEN) {
+    if (!mintedTokenPreferred && process.env.MC_AUTH_TOKEN) {
         return process.env.MC_AUTH_TOKEN;
+    }
+
+    // Nothing to mint with - the console token is all there is, refused or not,
+    // so the caller sees the provider's real answer and the health report
+    // classifies it instead of a vague local failure.
+    if (!canFetchToken()) {
+        if (process.env.MC_AUTH_TOKEN) return process.env.MC_AUTH_TOKEN;
+        throw new OtpError('provider_error', 'Could not send OTP right now. Please try again.', 502);
     }
 
     const now = Date.now();
@@ -405,6 +422,7 @@ async function sendOtp(phone) {
             // token can still be minted and the send retried with it.
             if ((response.status === 401 || response.status === 403) && canFetchToken()) {
                 console.warn('[OTP] VerifyNow rejected the cached token, minting a fresh one');
+                distrustStaticToken();
                 response = await fetch(url, {
                     method: 'POST',
                     headers: { authToken: await getAuthToken(true) },
@@ -520,6 +538,7 @@ async function verifyOtp(phone, otp) {
             });
             // Same stale-token self-heal as the send.
             if ((response.status === 401 || response.status === 403) && canFetchToken()) {
+                distrustStaticToken();
                 response = await fetch(url, {
                     method: 'GET',
                     headers: { authToken: await getAuthToken(true) },
