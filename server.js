@@ -462,6 +462,7 @@ const {
     getAllRequests,
     getAllRequestsForExport,
     getRequestStats,
+    normalizeDateRange,
     updateRequestData,
     updateRequestStatus,
     saveAgentNotes,
@@ -8806,19 +8807,26 @@ app.post('/api/agent/save-notes', authenticateAgent, async (req, res) => {
 // Get all requests (admin)
 app.get('/api/admin/requests', authenticateAdmin, async (req, res) => {
     try {
-        const { status, type, date, search, page, limit, carrier } = req.query;
+        const { status, type, date, search, page, limit, carrier, dateFrom, dateTo, dateField } = req.query;
+
+        // Detailed date range: dateFrom / dateTo on created | updated | pickup.
+        // Throws on a malformed or inverted range, handled below as a 400.
+        const range = normalizeDateRange({ date, dateFrom, dateTo, dateField });
 
         // Run in parallel to reduce latency and avoid timeouts
         const [result, stats] = await Promise.all([
-            getAllRequests({ status, type, date, search, page, limit, carrier }),
-            getRequestStats()
+            getAllRequests({ status, type, search, page, limit, carrier, ...range }),
+            getRequestStats(range)
         ]);
 
         if (res.headersSent) return;
-        res.json({ requests: result.data, pagination: result.pagination, stats });
+        res.json({ requests: result.data, pagination: result.pagination, stats, dateRange: range });
     } catch (error) {
         console.error('Get requests error:', error);
         if (res.headersSent) return;
+        if (error.statusCode === 400) {
+            return res.status(400).json({ error: error.message });
+        }
         res.status(500).json({ error: 'Failed to fetch requests' });
     }
 });
@@ -8826,13 +8834,14 @@ app.get('/api/admin/requests', authenticateAdmin, async (req, res) => {
 // ==================== EXPORT ENDPOINT (Excel / CSV) ====================
 app.get('/api/admin/requests/export', authenticateAdmin, async (req, res) => {
     try {
-        const { status, type, carrier, dateFrom, dateTo, date, search, format } = req.query;
+        const { status, type, carrier, dateFrom, dateTo, date, search, format, dateField } = req.query;
         const exportFormat = format === 'csv' ? 'csv' : 'xlsx';
+        const range = normalizeDateRange({ date, dateFrom, dateTo, dateField });
 
-        console.log('[Export] Generating %s export with filters:', exportFormat, { status, type, carrier, dateFrom, dateTo, date });
+        console.log('[Export] Generating %s export with filters:', exportFormat, { status, type, carrier, ...range });
 
         // Fetch ALL matching records (no pagination) using paging loop
-        const requests = await getAllRequestsForExport({ status, type, carrier, dateFrom, dateTo, date, search });
+        const requests = await getAllRequestsForExport({ status, type, carrier, search, ...range });
 
         if (!requests || requests.length === 0) {
             return res.status(404).json({ error: 'No data found for the selected filters' });
@@ -9024,19 +9033,21 @@ app.get('/api/admin/requests/export', authenticateAdmin, async (req, res) => {
     } catch (error) {
         console.error('[Export] Error:', error);
         if (!res.headersSent) {
-            res.status(500).json({ error: 'Export failed: ' + error.message });
+            res.status(error.statusCode === 400 ? 400 : 500).json({ error: 'Export failed: ' + error.message });
         }
     }
 });
 
-// Get admin stats (optimized, separate endpoint)
+// Get admin stats (optimized, separate endpoint). Accepts the same date-range
+// filters as /api/admin/requests so the KPI cards can be refreshed alone.
 app.get('/api/admin/stats', authenticateAdmin, async (req, res) => {
     try {
-        const stats = await getRequestStats();
+        const { date, dateFrom, dateTo, dateField } = req.query;
+        const stats = await getRequestStats(normalizeDateRange({ date, dateFrom, dateTo, dateField }));
         res.json(stats);
     } catch (error) {
         console.error('Get stats error:', error);
-        res.status(500).json({ error: 'Failed to fetch stats' });
+        res.status(error.statusCode === 400 ? 400 : 500).json({ error: error.message || 'Failed to fetch stats' });
     }
 });
 

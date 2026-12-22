@@ -100,6 +100,7 @@
             <div id="analyticsOverviewSection" style="margin-bottom: 2rem; animation: fadeIn 0.5s ease-out;">
                 <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 1rem;">
                     <h2 style="font-size: 1.25rem; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; color: #111827; margin: 0;">Analytics Overview</h2>
+                    <span id="analyticsPeriodLabel" class="period-label">All time</span>
                 </div>
                 
                 <!-- KPI Cards -->
@@ -191,8 +192,6 @@
                             </select>
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="filter-caret"><polyline points="6 9 12 15 18 9"></polyline></svg>
                         </div>
-                        
-                        <input type="date" id="dateFilter" onchange="loadRequests(true)" class="filter-date" style="width: auto;">
                     </div>
 
                     <!-- Search -->
@@ -299,7 +298,94 @@
                         .comparison-info h4 { margin: 0 0 0.25rem 0; font-size: 0.9rem; font-weight: 500; }
                         .comparison-info p { margin: 0; font-size: 0.8rem; color: var(--gray-dark); }
                         .comparison-arrow { display: flex; justify-content: center; align-items: center; padding: 0.5rem; color: var(--gray-medium); }
+
+                        /* ── Detailed date-range filter ── */
+                        .date-range-bar {
+                            display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+                            margin-bottom: 1.5rem; padding: 0.9rem 1rem;
+                            background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 12px;
+                        }
+                        .drb-label {
+                            display: inline-flex; align-items: center; gap: 0.4rem;
+                            font-size: 0.7rem; font-weight: 700; letter-spacing: 0.6px;
+                            text-transform: uppercase; color: #6b7280;
+                        }
+                        .drb-field { flex: 0 0 auto; min-width: 150px; }
+                        .drb-range { display: inline-flex; align-items: center; gap: 0.5rem; }
+                        .drb-range .filter-date { width: auto; }
+                        .drb-arrow { color: #9ca3af; font-size: 0.9rem; }
+                        .drb-btn {
+                            padding: 0.55rem 0.9rem; font-size: 0.8rem; font-weight: 600;
+                            border-radius: 10px; cursor: pointer; border: 1px solid transparent;
+                            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+                        }
+                        .drb-btn:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(16,24,40,0.08); }
+                        .drb-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+                        .drb-summary {
+                            margin-left: auto; font-size: 0.78rem; font-weight: 600; color: #374151;
+                            background: #fff; border: 1px solid #e5e7eb; border-radius: 999px;
+                            padding: 0.35rem 0.8rem; white-space: nowrap;
+                        }
+                        .drb-summary.is-active { background: #111827; border-color: #111827; color: #fff; }
+                        .drb-summary.is-invalid { background: #fef2f2; border-color: #ef4444; color: #b91c1c; }
+                        .period-label {
+                            font-size: 0.7rem; font-weight: 700; letter-spacing: 0.6px;
+                            text-transform: uppercase; color: #6b7280; background: #f3f4f6;
+                            border-radius: 999px; padding: 0.35rem 0.75rem; white-space: nowrap;
+                        }
+                        @media (max-width: 768px) {
+                            .drb-summary { margin-left: 0; }
+                            .drb-field { min-width: 130px; }
+                        }
                     </style>
+                </div>
+
+                <!-- SECOND ROW: Date range (applies to the table, the KPI cards and the charts) -->
+                <div class="date-range-bar">
+                    <span class="drb-label">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="4"></line><line x1="8" y1="2" x2="8" y2="4"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                        Date range
+                    </span>
+
+                    <div class="filter-field drb-field">
+                        <select id="dateFieldFilter" class="filter-select" onchange="applyDateRangeFilter()" title="Which date the range compares against">
+                            <option value="created">Requested on</option>
+                            <option value="updated">Last updated</option>
+                            <option value="pickup">Pickup date</option>
+                        </select>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="filter-caret"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
+
+                    <div class="filter-field drb-field">
+                        <select id="datePresetFilter" class="filter-select" onchange="applyDatePreset(this.value)" title="Quick periods">
+                            <option value="all">All time</option>
+                            <option value="today">Today</option>
+                            <option value="yesterday">Yesterday</option>
+                            <option value="7days">Last 7 days</option>
+                            <option value="14days">Last 14 days</option>
+                            <option value="30days">Last 30 days</option>
+                            <option value="90days">Last 90 days</option>
+                            <option value="thisMonth">This month</option>
+                            <option value="lastMonth">Last month</option>
+                            <option value="thisQuarter">This quarter</option>
+                            <option value="lastQuarter">Last quarter</option>
+                            <option value="thisYear">This year</option>
+                            <option value="lastYear">Last year</option>
+                            <option value="custom">Custom range</option>
+                        </select>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="filter-caret"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
+
+                    <div class="drb-range">
+                        <input type="date" id="dateFromFilter" class="filter-date" onchange="onDateInputsChange()" onkeyup="if(event.key === 'Enter') applyDateRangeFilter()" aria-label="Range start date">
+                        <span class="drb-arrow">&rarr;</span>
+                        <input type="date" id="dateToFilter" class="filter-date" onchange="onDateInputsChange()" onkeyup="if(event.key === 'Enter') applyDateRangeFilter()" aria-label="Range end date">
+                    </div>
+
+                    <button type="button" class="drb-btn" style="background: #111827; color: #fff;" onclick="applyDateRangeFilter()">Apply</button>
+                    <button type="button" class="drb-btn" style="background: #fff; border-color: #d1d5db; color: #374151;" onclick="clearDateRangeFilter()">Clear</button>
+
+                    <span id="dateRangeSummary" class="drb-summary">All time</span>
                 </div>
 
                 <!-- BOTTOM ROW: Action Buttons -->
@@ -2365,6 +2451,17 @@
     // Export to Excel / CSV (server-side with date range + filters)
     // ── Export Modal Functions ──
     function openExportModal() {
+        // Carry the period the operator is looking at into the export so the file
+        // matches the table instead of silently re-widening to all time.
+        const { field, from, to } = getDateRangeControls();
+        if (from || to) {
+            const fromEl = document.getElementById('exportDateFrom');
+            const toEl = document.getElementById('exportDateTo');
+            const fieldEl = document.getElementById('exportDateField');
+            if (fromEl) fromEl.value = from;
+            if (toEl) toEl.value = to;
+            if (fieldEl) fieldEl.value = field;
+        }
         document.getElementById('exportModal').style.display = 'flex';
     }
     function closeExportModal() {
@@ -2433,6 +2530,7 @@
     async function executeExport() {
         const dateFrom = document.getElementById('exportDateFrom').value;
         const dateTo = document.getElementById('exportDateTo').value;
+        const dateField = (document.getElementById('exportDateField') || {}).value || 'created';
         const status = document.getElementById('exportStatusFilter').value;
         const type = document.getElementById('exportTypeFilter').value;
         const carrier = document.getElementById('exportCarrierFilter').value;
@@ -2448,8 +2546,12 @@
 
         try {
             const params = new URLSearchParams();
+            if (dateFrom && dateTo && dateFrom > dateTo) {
+                throw new Error('Start date must not be after end date');
+            }
             if (dateFrom) params.append('dateFrom', dateFrom);
             if (dateTo) params.append('dateTo', dateTo);
+            if (dateFrom || dateTo) params.append('dateField', dateField);
             if (status) params.append('status', status);
             if (type) params.append('type', type);
             if (carrier) params.append('carrier', carrier);
@@ -2610,6 +2712,192 @@
         return labels[status] || status.replace(/_/g, ' ');
     }
 
+    // ── Detailed date-range filter ──────────────────────────────────────────
+    // One set of controls drives the table, the KPI cards and the charts, and the
+    // same values are handed to the export modal. Days are interpreted as
+    // Asia/Kolkata because that is the zone every date on this page is shown in.
+    const DATE_FIELD_LABELS = {
+        created: 'Requested on',
+        updated: 'Last updated',
+        pickup: 'Pickup date'
+    };
+
+    function getDateRangeControls() {
+        const value = (id) => (document.getElementById(id) || {}).value || '';
+        return {
+            field: value('dateFieldFilter') || 'created',
+            from: value('dateFromFilter'),
+            to: value('dateToFilter')
+        };
+    }
+
+    // 'YYYY-MM-DD' -> local midnight. Parsing it bare would read UTC and can shift
+    // the day, which is exactly what we must not do to a date the operator picked.
+    function parseISODateOnly(value) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return null;
+        const [y, m, d] = value.split('-').map(Number);
+        return new Date(y, m - 1, d);
+    }
+
+    function toISODateOnly(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    }
+
+    function formatRangeDay(value) {
+        const d = parseISODateOnly(value);
+        return d ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+    }
+
+    function setDateRangeInputs(from, to) {
+        const fromEl = document.getElementById('dateFromFilter');
+        const toEl = document.getElementById('dateToFilter');
+        if (fromEl) fromEl.value = from || '';
+        if (toEl) toEl.value = to || '';
+        syncDateInputLimits();
+    }
+
+    // Stop the pickers from offering an inverted range
+    function syncDateInputLimits() {
+        const { from, to } = getDateRangeControls();
+        const fromEl = document.getElementById('dateFromFilter');
+        const toEl = document.getElementById('dateToFilter');
+        if (fromEl) fromEl.max = to || '';
+        if (toEl) toEl.min = from || '';
+    }
+
+    // Human-readable period, e.g. '01 Dec 2026 → 22 Dec 2026 · 22 days'
+    function describeDateRange() {
+        const { field, from, to } = getDateRangeControls();
+        const fieldLabel = DATE_FIELD_LABELS[field] || DATE_FIELD_LABELS.created;
+
+        if (from && to && from > to) {
+            return { active: true, invalid: true, fieldLabel, period: 'start date is after end date' };
+        }
+        if (!from && !to) return { active: false, invalid: false, fieldLabel, period: 'All time' };
+        if (from === to) return { active: true, invalid: false, fieldLabel, period: formatRangeDay(from) };
+        if (from && to) {
+            const days = Math.round((parseISODateOnly(to) - parseISODateOnly(from)) / 86400000) + 1;
+            return { active: true, invalid: false, fieldLabel, period: `${formatRangeDay(from)} → ${formatRangeDay(to)} · ${days} days` };
+        }
+        if (from) return { active: true, invalid: false, fieldLabel, period: `from ${formatRangeDay(from)}` };
+        return { active: true, invalid: false, fieldLabel, period: `until ${formatRangeDay(to)}` };
+    }
+
+    function updateDateRangeSummary() {
+        const range = describeDateRange();
+        const summary = document.getElementById('dateRangeSummary');
+        const periodLabel = document.getElementById('analyticsPeriodLabel');
+
+        if (summary) {
+            summary.textContent = range.active ? `${range.fieldLabel} · ${range.period}` : 'All time';
+            summary.classList.toggle('is-active', range.active && !range.invalid);
+            summary.classList.toggle('is-invalid', range.invalid);
+            summary.title = range.invalid
+                ? 'Start date is after the end date'
+                : 'Days are compared in IST (UTC+5:30), the same zone the table shows';
+        }
+        if (periodLabel) {
+            periodLabel.textContent = range.active && !range.invalid ? range.period : 'All time';
+        }
+    }
+
+    function applyDatePreset(preset) {
+        const today = new Date();
+        const iso = (d) => toISODateOnly(d);
+
+        if (preset === 'custom') {
+            // Leave the pickers as they are; the operator fills them in.
+            updateDateRangeSummary();
+            const fromEl = document.getElementById('dateFromFilter');
+            if (fromEl && !fromEl.value) fromEl.focus();
+            return;
+        }
+
+        let from = '', to = iso(today);
+        switch (preset) {
+            case 'all':
+                from = to = '';
+                break;
+            case 'today':
+                from = to;
+                break;
+            case 'yesterday': {
+                const y = new Date(today);
+                y.setDate(y.getDate() - 1);
+                from = to = iso(y);
+                break;
+            }
+            case '7days':
+            case '14days':
+            case '30days':
+            case '90days': {
+                const days = parseInt(preset, 10);
+                const d = new Date(today);
+                d.setDate(d.getDate() - (days - 1));
+                from = iso(d);
+                break;
+            }
+            case 'thisMonth':
+                from = iso(new Date(today.getFullYear(), today.getMonth(), 1));
+                break;
+            case 'lastMonth':
+                from = iso(new Date(today.getFullYear(), today.getMonth() - 1, 1));
+                to = iso(new Date(today.getFullYear(), today.getMonth(), 0));
+                break;
+            case 'thisQuarter': {
+                const quarterStart = Math.floor(today.getMonth() / 3) * 3;
+                from = iso(new Date(today.getFullYear(), quarterStart, 1));
+                break;
+            }
+            case 'lastQuarter': {
+                const quarterStart = Math.floor(today.getMonth() / 3) * 3;
+                from = iso(new Date(today.getFullYear(), quarterStart - 3, 1));
+                to = iso(new Date(today.getFullYear(), quarterStart, 0));
+                break;
+            }
+            case 'thisYear':
+                from = iso(new Date(today.getFullYear(), 0, 1));
+                break;
+            case 'lastYear':
+                from = iso(new Date(today.getFullYear() - 1, 0, 1));
+                to = iso(new Date(today.getFullYear() - 1, 11, 31));
+                break;
+        }
+
+        setDateRangeInputs(from, to);
+        applyDateRangeFilter();
+    }
+
+    function onDateInputsChange() {
+        const presetEl = document.getElementById('datePresetFilter');
+        const { from, to } = getDateRangeControls();
+        if (presetEl) presetEl.value = (from || to) ? 'custom' : 'all';
+        applyDateRangeFilter();
+    }
+
+    function applyDateRangeFilter() {
+        syncDateInputLimits();
+        updateDateRangeSummary();
+
+        const { from, to } = getDateRangeControls();
+        if (from && to && from > to) {
+            showToast('Start date must not be after the end date', 'error');
+            return;
+        }
+        loadRequests(true);
+    }
+
+    function clearDateRangeFilter() {
+        const presetEl = document.getElementById('datePresetFilter');
+        const fieldEl = document.getElementById('dateFieldFilter');
+        if (presetEl) presetEl.value = 'all';
+        if (fieldEl) fieldEl.value = 'created';
+        setDateRangeInputs('', '');
+        updateDateRangeSummary();
+        loadRequests(true);
+    }
+
     // Load Requests
     let currentPage = 1;
     let currentLimit = 50;
@@ -2621,15 +2909,17 @@
 
         const statusFilter = document.getElementById('statusFilter').value;
         const typeFilter = document.getElementById('typeFilter').value;
-        const dateFilter = document.getElementById('dateFilter').value;
         const carrierFilter = document.getElementById('carrierFilter').value;
+        const { field: dateField, from: dateFrom, to: dateTo } = getDateRangeControls();
 
         try {
             const params = new URLSearchParams();
             if (statusFilter) params.append('status', statusFilter);
             if (typeFilter) params.append('type', typeFilter);
-            if (dateFilter) params.append('date', dateFilter);
             if (carrierFilter) params.append('carrier', carrierFilter);
+            if (dateFrom) params.append('dateFrom', dateFrom);
+            if (dateTo) params.append('dateTo', dateTo);
+            if (dateFrom || dateTo) params.append('dateField', dateField);
             params.append('page', currentPage);
             params.append('limit', currentLimit);
             
@@ -2656,6 +2946,7 @@
             } else {
                 console.warn('[Dashboard] API Error:', data);
                 if (response.status === 401) logout();
+                else if (data && data.error) showToast(data.error, 'error');
             }
         } catch (error) {
             console.error('[Dashboard] CRITICAL ERROR in loadRequests:', error);
@@ -8476,6 +8767,14 @@
             <!-- Date Range -->
             <div style="margin-bottom:1.25rem;">
                 <label style="display:block; font-size:0.8rem; font-weight:600; color:#374151; margin-bottom:0.5rem; text-transform:uppercase; letter-spacing:0.5px;">Date Range</label>
+                <div style="margin-bottom:0.6rem;">
+                    <label style="display:block; font-size:0.7rem; color:#6b7280; margin-bottom:0.25rem;">Filter on</label>
+                    <select id="exportDateField" style="width:100%; padding:0.5rem 0.75rem; border:1px solid #d1d5db; border-radius:8px; font-size:0.85rem; background:#fff; outline:none;">
+                        <option value="created">Request date</option>
+                        <option value="updated">Last updated</option>
+                        <option value="pickup">Pickup date</option>
+                    </select>
+                </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem;">
                     <div>
                         <label style="display:block; font-size:0.7rem; color:#6b7280; margin-bottom:0.25rem;">From</label>

@@ -112,6 +112,95 @@ async function getRequestsByOrderNumber(orderNumber) {
 }
 
 /**
+ * Date-range filtering shared by the request list, its stats and the export.
+ *
+ * requests.created_at / updated_at / pickup_date are `timestamp without time
+ * zone` holding UTC wall-clock values, while every date on the dashboard is
+ * rendered in Asia/Kolkata (formatDate in public/admin/index.html). A day picked
+ * in a date picker therefore has to expand to IST boundaries — using server-local
+ * or UTC midnight silently drops the first 5h30m of every day.
+ */
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+// Public filter key -> column. Only these are accepted, so a query parameter can
+// never name an arbitrary column.
+const REQUEST_DATE_COLUMNS = {
+    created: 'created_at',
+    updated: 'updated_at',
+    pickup: 'pickup_date'
+};
+
+/**
+ * Normalises dateFrom / dateTo / dateField (plus the legacy single `date`) from
+ * any source into `{ dateField, dateFrom, dateTo }` with YYYY-MM-DD values only.
+ * Throws a statusCode-400 error on malformed dates or an inverted range so routes
+ * can answer 400 instead of 500.
+ */
+function normalizeDateRange(input = {}) {
+    const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
+    const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))
+        && !Number.isNaN(Date.parse(String(value)));
+
+    const dateField = REQUEST_DATE_COLUMNS[input.dateField] ? String(input.dateField) : 'created';
+
+    // `date` is the old one-day filter; it only applies when no range is given.
+    const hasRange = Boolean(input.dateFrom || input.dateTo);
+    const dateFrom = input.dateFrom || (!hasRange && input.date ? input.date : null);
+    const dateTo = input.dateTo || (!hasRange && input.date ? input.date : null);
+
+    for (const value of [dateFrom, dateTo]) {
+        if (value && !isDate(value)) throw invalid('Invalid date filter — expected YYYY-MM-DD');
+    }
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+        throw invalid('Start date must not be after end date');
+    }
+
+    return { dateField, dateFrom: dateFrom || null, dateTo: dateTo || null };
+}
+
+/**
+ * UTC-naive ISO instant for the first/last millisecond of a YYYY-MM-DD day in IST,
+ * ready to compare against the `timestamp without time zone` columns. Returns null
+ * for anything that is not a plain date.
+ */
+function istDayBoundary(dateStr, endOfDay = false) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+    const [year, month, day] = String(dateStr).split('-').map(Number);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+    const istWallClockMs = endOfDay
+        ? Date.UTC(year, month - 1, day, 23, 59, 59, 999)
+        : Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+
+    // Drop the trailing Z: the column has no zone, so a suffix is discarded anyway
+    // and leaving it in invites a second, different interpretation downstream.
+    return new Date(istWallClockMs - IST_OFFSET_MS).toISOString().slice(0, -1);
+}
+
+/**
+ * Adds the active date range to a Supabase query builder (no-op when unfiltered).
+ * Re-normalises first so a caller that skipped route validation cannot smuggle an
+ * inverted range or an unknown column into the query.
+ */
+function applyDateRange(query, filters = {}) {
+    if (!query) return query;
+
+    const { dateField, dateFrom, dateTo } = normalizeDateRange(filters);
+    const column = REQUEST_DATE_COLUMNS[dateField];
+
+    if (dateFrom) {
+        const start = istDayBoundary(dateFrom, false);
+        if (start) query = query.gte(column, start);
+    }
+    if (dateTo) {
+        const end = istDayBoundary(dateTo, true);
+        if (end) query = query.lte(column, end);
+    }
+
+    return query;
+}
+
+/**
  * Get all requests with optional filters
  */
 async function getAllRequests(filters = {}) {
@@ -125,16 +214,8 @@ async function getAllRequests(filters = {}) {
         query = query.eq('type', filters.type);
     }
 
-    if (filters.date) {
-        const startDate = new Date(filters.date);
-        startDate.setHours(0, 0, 0, 0);
-
-        const endDate = new Date(filters.date);
-        endDate.setHours(23, 59, 59, 999);
-
-        query = query.gte('created_at', startDate.toISOString())
-            .lte('created_at', endDate.toISOString());
-    }
+    // dateFrom / dateTo (or the legacy single `date`) on the chosen column
+    query = applyDateRange(query, filters);
 
     if (filters.carrier) {
         query = query.eq('carrier', filters.carrier);
@@ -202,26 +283,8 @@ async function getAllRequestsForExport(filters = {}) {
             query = query.eq('carrier', filters.carrier);
         }
 
-        // Date range: from and/or to
-        if (filters.dateFrom) {
-            const from = new Date(filters.dateFrom);
-            from.setHours(0, 0, 0, 0);
-            query = query.gte('created_at', from.toISOString());
-        }
-        if (filters.dateTo) {
-            const to = new Date(filters.dateTo);
-            to.setHours(23, 59, 59, 999);
-            query = query.lte('created_at', to.toISOString());
-        }
-        // Single date (backward compat)
-        if (filters.date && !filters.dateFrom && !filters.dateTo) {
-            const startDate = new Date(filters.date);
-            startDate.setHours(0, 0, 0, 0);
-            const endDate = new Date(filters.date);
-            endDate.setHours(23, 59, 59, 999);
-            query = query.gte('created_at', startDate.toISOString())
-                .lte('created_at', endDate.toISOString());
-        }
+        // Date range: dateFrom / dateTo, or the legacy single `date`
+        query = applyDateRange(query, filters);
 
         if (filters.search) {
             const searchTerm = filters.search;
@@ -246,13 +309,22 @@ async function getAllRequestsForExport(filters = {}) {
 }
 
 /**
- * Get request statistics
- */
-/**
  * Get request statistics with detailed analytics (OPTIMIZED with database aggregation)
+ *
+ * `filters` is optional and only supports the date range (dateFrom / dateTo /
+ * dateField, or the legacy single `date`). With no range the numbers are the
+ * all-time ones; with a range the KPI cards and charts describe that period.
+ * Status/type/carrier are deliberately NOT applied — the cards are a period
+ * summary, not a mirror of the table below them.
  */
-async function getRequestStats() {
+async function getRequestStats(filters = {}) {
     try {
+        const range = normalizeDateRange(filters);
+        const counted = () => applyDateRange(
+            supabase.from('requests').select('*', { count: 'exact', head: true }),
+            range
+        );
+
         // Fetch counts using database aggregation (much faster than loading all records)
         const [
             { count: totalCount },
@@ -265,22 +337,23 @@ async function getRequestStats() {
             { count: returnsCount },
             { count: exchangesCount }
         ] = await Promise.all([
-            supabase.from('requests').select('*', { count: 'exact', head: true }),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'pickup_pending'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'scheduled'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'approved'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'rejected'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('status', 'waiting_payment'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('type', 'return'),
-            supabase.from('requests').select('*', { count: 'exact', head: true }).eq('type', 'exchange')
+            counted(),
+            counted().eq('status', 'pending'),
+            counted().eq('status', 'pickup_pending'),
+            counted().eq('status', 'scheduled'),
+            counted().eq('status', 'approved'),
+            counted().eq('status', 'rejected'),
+            counted().eq('status', 'waiting_payment'),
+            counted().eq('type', 'return'),
+            counted().eq('type', 'exchange')
         ]);
 
         // Fetch reason breakdown
-        const { data: reasonData, error: reasonError } = await supabase
-            .from('requests')
-            .select('reason');
-        
+        const { data: reasonData, error: reasonError } = await applyDateRange(
+            supabase.from('requests').select('reason'),
+            range
+        );
+
         if (reasonError) throw reasonError;
 
         const reasons = {
@@ -293,7 +366,7 @@ async function getRequestStats() {
             other: 0
         };
         
-        reasonData.forEach(r => {
+        (reasonData || []).forEach(r => {
             if (r.reason && reasons[r.reason] !== undefined) {
                 reasons[r.reason]++;
             } else if (r.reason) {
@@ -302,14 +375,14 @@ async function getRequestStats() {
         });
 
         // Fetch total revenue (only records with payment_amount)
-        const { data: revenueData, error: revenueError } = await supabase
-            .from('requests')
-            .select('payment_amount')
-            .not('payment_amount', 'is', null);
+        const { data: revenueData, error: revenueError } = await applyDateRange(
+            supabase.from('requests').select('payment_amount').not('payment_amount', 'is', null),
+            range
+        );
         
         if (revenueError) throw revenueError;
         
-        const totalRevenue = revenueData.reduce((sum, r) => sum + (parseFloat(r.payment_amount) || 0), 0);
+        const totalRevenue = (revenueData || []).reduce((sum, r) => sum + (parseFloat(r.payment_amount) || 0), 0);
 
         return {
             total: totalCount || 0,
@@ -322,7 +395,8 @@ async function getRequestStats() {
             returns: returnsCount || 0,
             exchanges: exchangesCount || 0,
             totalRevenue,
-            reasons
+            reasons,
+            range
         };
     } catch (error) {
         console.error('Error in getRequestStats:', error);
@@ -992,6 +1066,10 @@ module.exports = {
     getAllRequests,
     getAllRequestsForExport,
     getRequestStats,
+    normalizeDateRange,
+    applyDateRange,
+    istDayBoundary,
+    REQUEST_DATE_COLUMNS,
     updateRequestStatus,
     updateRequestData,
     saveAgentNotes,
